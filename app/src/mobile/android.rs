@@ -73,7 +73,9 @@ fn android_main(app: AndroidApp) {
     let _ = APP.set(app);
     let mut options = crate::options(&crate::model::Settings::load());
     options.android_app = Some(self::app().clone());
-    let _ = crate::start(options, None);
+    if let Err(e) = crate::start(options, None) {
+        log::error!("the window failed: {e}");
+    }
 }
 
 #[allow(non_snake_case)]

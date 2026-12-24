@@ -13,12 +13,15 @@
         android:hasCode="false"
         android:allowBackup="false"
         android:appCategory="audio">
-        <!-- Every change is handled by the app itself: a restarted activity could not run again
-             in the same process. -->
+        <!-- Changes are handled by the app itself: a recreated activity could not run again in the
+             same process, so the process ends with it. Some changes, such as a new system theme,
+             recreate it regardless. Android then starts the app again only with stateNotNeeded;
+             without it, the app would just disappear. -->
         <activity
             android:name="android.app.NativeActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:stateNotNeeded="true"
             android:windowSoftInputMode="adjustResize"
             android:configChanges="colorMode|density|fontScale|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|orientation|screenLayout|screenSize|smallestScreenSize|touchscreen|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="spotifast" />

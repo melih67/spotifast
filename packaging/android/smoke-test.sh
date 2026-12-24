@@ -11,7 +11,7 @@ alive() {
     adb shell pidof $app >/dev/null || { echo "not running after: $1"; exit 1; }
 }
 name=$2
-trap 'adb logcat -d -v brief | grep -iE "spotifast|AndroidRuntime|DEBUG|RustStdout|ActivityManager.*melih67" | tail -80' EXIT
+trap 'adb logcat -d -b events -v brief | grep melih67 | tail -40; adb logcat -d -v brief | grep -iE "spotifast|AndroidRuntime|DEBUG|RustStdout|ActivityManager.*melih67" | tail -80' EXIT
 
 adb install "$1"
 adb shell input keyevent KEYCODE_WAKEUP
@@ -48,6 +48,15 @@ adb shell am start -W -n $app/android.app.NativeActivity
 sleep 4
 shot return
 alive returning
+if [[ $name == phone ]]; then
+    # Another system theme makes Android recreate the window, which nobody can opt out of.
+    before=$(adb shell pidof $app)
+    adb shell cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.threebutton
+    sleep 10
+    shot theme
+    alive "a new system theme"
+    echo "process before and after a new system theme: $before $(adb shell pidof $app)"
+fi
 # Back leaves the app from its first page; starting it again has to work.
 for _ in 1 2 3 4; do
     adb shell input keyevent KEYCODE_BACK
