@@ -3,6 +3,7 @@
 
 mod nowplaying;
 mod pages;
+mod phone;
 mod settings;
 mod shell;
 mod text;
@@ -21,13 +22,13 @@ use eframe::egui::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::images;
 use crate::model::{
     AudioDevice, Card, Command, Event, Kind, Library, Lyrics, Page, Player, QueueEntry, Repeat, SearchResults,
     Settings, Status, Track, Visual,
 };
 use crate::soloist::Setup;
 use crate::theme::Theme;
+use crate::{images, os, remote};
 
 pub const TOP_BAR: f32 = 60.0;
 const PLAYER_BAR: f32 = 88.0;
@@ -41,6 +42,8 @@ pub enum View {
     Search,
     Page(String),
     Settings,
+    /// Phones only
+    Library,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,6 +91,7 @@ struct Search {
 enum MenuTarget {
     Track { track: Track, context: Option<String> },
     Card(Card),
+    Devices,
 }
 
 struct Menu {
@@ -159,6 +163,11 @@ pub struct App {
 
     session_error: Option<String>,
     engine_error: Option<String>,
+    pairing_code: Option<crate::auth::Pairing>,
+    /// Whether the phone layout is in use
+    phone: bool,
+    /// Whether the phone's Now Playing view shows the lyrics
+    words: bool,
     /// First-time setup of Soloist, and when it was last checked
     setup: Option<(Setup, Instant)>,
     started: Instant,
@@ -232,6 +241,9 @@ impl App {
             session_error: None,
             engine_error: None,
             setup: None,
+            pairing_code: None,
+            phone: false,
+            words: false,
             started: Instant::now(),
             animate: false,
         }
@@ -298,6 +310,7 @@ impl App {
                 self.lyrics.insert(uri, lyrics.map(Arc::new));
             }
             Event::Devices(d) => self.devices = d,
+            Event::Pairing(p) => self.pairing_code = p,
             Event::Session(e) => self.session_error = e,
             Event::EngineError(e) => self.engine_error = Some(e),
             Event::Raise => {
@@ -381,7 +394,7 @@ impl App {
                 }
             }
             View::Home => self.send(Command::LoadRecent),
-            View::Search => {}
+            View::Search | View::Library => {}
         }
     }
 
@@ -565,7 +578,7 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let typing = ctx.wants_keyboard_input();
         let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
-        const CTRL: Modifiers = Modifiers::CTRL;
+        const CTRL: Modifiers = if cfg!(target_os = "macos") { Modifiers::COMMAND } else { Modifiers::CTRL };
         const ALT: Modifiers = Modifiers::ALT;
 
         if pressed(CTRL, Key::K) || pressed(CTRL, Key::F) || (!typing && pressed(Modifiers::NONE, Key::Slash)) {
@@ -595,6 +608,10 @@ impl App {
         if typing {
             return;
         }
+        // Android's back button arrives as Escape.
+        if remote::enabled() && pressed(Modifiers::NONE, Key::Escape) && !self.go_back() {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
         if pressed(Modifiers::NONE, Key::Escape) {
             if self.menu.take().is_none() && !std::mem::take(&mut self.device_menu) {
                 self.fullscreen = false;
@@ -620,10 +637,18 @@ impl App {
             ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
             self.send(Command::TogglePlay);
         }
-        if pressed(Modifiers::NONE, Key::ArrowRight) {
+        // The media keys of a TV remote, see patches/egui-winit.
+        for (key, command) in [(Key::F33, Command::TogglePlay), (Key::F34, Command::Next), (Key::F35, Command::Prev)] {
+            if pressed(Modifiers::NONE, key) {
+                self.send(command);
+            }
+        }
+        // On a TV the arrows move between buttons.
+        let steer = !os::is_tv();
+        if steer && pressed(Modifiers::NONE, Key::ArrowRight) {
             self.seek((self.position_ms() + 5000).min(self.player.duration_ms()));
         }
-        if pressed(Modifiers::NONE, Key::ArrowLeft) {
+        if steer && pressed(Modifiers::NONE, Key::ArrowLeft) {
             self.seek(self.position_ms().saturating_sub(5000));
         }
         if pressed(Modifiers::NONE, Key::M) {
@@ -689,10 +714,9 @@ impl App {
         }
     }
 
-    fn layout(&mut self, ui: &mut Ui) {
-        let screen = ui.max_rect();
+    fn layout(&mut self, ui: &mut Ui, screen: Rect) {
         let t = self.theme;
-        ui.painter().rect_filled(screen, 0.0, t.base);
+        ui.painter().rect_filled(ui.max_rect(), 0.0, t.base);
 
         let bar = Rect::from_min_max(Pos2::new(screen.left(), screen.bottom() - PLAYER_BAR), screen.max);
         let compact = self.settings.compact_sidebar || screen.width() < 940.0;
@@ -765,6 +789,7 @@ impl App {
             View::Search => self.search_view(ui),
             View::Page(uri) => self.page(ui, &uri),
             View::Settings => self.settings_view(ui),
+            View::Library => self.library_view(ui),
         }
     }
 
@@ -774,14 +799,20 @@ impl App {
         }
         self.apply_style(ctx);
         self.animate = false;
-        self.window_edges(ctx);
+        let area = self.fit(ctx);
+        if os::is_tv() {
+            self.tv_keys(ctx);
+        }
+        if !remote::enabled() && !os::NATIVE_BUTTONS {
+            self.window_edges(ctx);
+        }
         self.shortcuts(ctx);
 
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             // Slides up over the rest; the rest is skipped entirely once covered.
             let open = ctx.animate_bool_with_time(egui::Id::new("fullscreen"), self.fullscreen, 0.16);
             if open < 1.0 {
-                self.layout(ui);
+                if self.phone { self.phone_layout(ui, area) } else { self.layout(ui, area) }
             }
             if open > 0.0 {
                 self.now_playing(ui, open);
@@ -789,6 +820,9 @@ impl App {
         });
         self.show_menu(ctx);
         self.show_toasts(ctx);
+        if os::is_tv() {
+            self.tv_focus(ctx);
+        }
 
         if self.search.edited.is_some_and(|t| t.elapsed() > Duration::from_millis(280)) {
             self.submit_search(false);
@@ -833,7 +867,9 @@ impl eframe::App for App {
         let v = ctx.input(|i| i.viewport().clone());
         if v.maximized != Some(true) && v.minimized != Some(true) {
             if let Some(r) = v.inner_rect {
-                self.settings.window = Some([r.width(), r.height()]);
+                if !remote::enabled() {
+                    self.settings.window = Some([r.width(), r.height()]);
+                }
             }
         }
     }
@@ -842,7 +878,30 @@ impl eframe::App for App {
         self.theme.base.to_normalized_gamma_f32()
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if os::is_tv() {
+            Self::tv_input(ctx, input);
+        }
+    }
+
+    #[cfg(not(target_os = "ios"))]
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.finish();
+    }
+
+    #[cfg(target_os = "ios")]
+    fn on_exit(&mut self) {
+        self.finish();
+    }
+}
+
+/// The name of a shortcut on this system.
+fn keys(shortcut: &str) -> String {
+    if cfg!(target_os = "macos") { shortcut.replace("Ctrl", "Cmd") } else { shortcut.to_string() }
+}
+
+impl App {
+    fn finish(&mut self) {
         self.settings.volume = self.player.volume;
         self.settings.save();
         self.send(Command::Shutdown);

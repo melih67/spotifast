@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build Spotifast and install it for the current user. No root needed.
-#   packaging/install.sh              build and install
-#   packaging/install.sh --uninstall  remove everything this script installed
+# Install Spotifast for the current user. No root needed.
+#   install.sh              install, building it first when run from the source code
+#   install.sh --uninstall  remove everything this script installed
 set -euo pipefail
 
-root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 data=${XDG_DATA_HOME:-$HOME/.local/share}
 bin=$data/spotifast/bin
 launcher=$HOME/.local/bin/spotifast
@@ -26,19 +26,24 @@ if [[ ${1:-} == --uninstall ]]; then
     exit
 fi
 
-cargo build --release --manifest-path "$root/Cargo.toml" -p spotifast
-target=${CARGO_TARGET_DIR:-$root/target}
+if [[ -x $here/spotifast ]]; then
+    program=$here/spotifast assets=$here
+else
+    root=$(dirname "$here")
+    cargo build --release --manifest-path "$root/Cargo.toml" -p spotifast
+    program=${CARGO_TARGET_DIR:-$root/target}/release/spotifast assets=$root/app/assets
+fi
 
 # Installing over a running binary fails in place; replacing the file does not.
-install -D -m 755 "$target/release/spotifast" "$bin/spotifast.new"
+install -D -m 755 "$program" "$bin/spotifast.new"
 mv -f "$bin/spotifast.new" "$bin/spotifast"
 
 mkdir -p "$(dirname "$launcher")" "$(dirname "$entry")"
 printf '#!/bin/sh\nexec "%s" "$@"\n' "$bin/spotifast" >"$launcher"
 chmod 755 "$launcher"
-sed "s|@EXEC@|$launcher|g" "$root/packaging/spotifast.desktop.in" >"$entry"
-install -D -m 644 "$root/app/assets/icon.png" "$icons/256x256/apps/spotifast.png"
-install -D -m 644 "$root/app/assets/icon.svg" "$icons/scalable/apps/spotifast.svg"
+sed "s|@EXEC@|$launcher|g" "$here/spotifast.desktop.in" >"$entry"
+install -D -m 644 "$assets/icon.png" "$icons/256x256/apps/spotifast.png"
+install -D -m 644 "$assets/icon.svg" "$icons/scalable/apps/spotifast.svg"
 refresh
 
 echo "Installed. Start Spotifast from your app launcher, or run: spotifast"

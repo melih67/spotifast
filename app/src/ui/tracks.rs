@@ -7,18 +7,21 @@ use egui_phosphor::regular as icon;
 
 use super::text::{self, Weight::*, line};
 use super::widgets::{self, *};
+use super::phone::{self, pad};
 use super::{App, List, Sort};
 use crate::images;
 use crate::model::{Command, Kind, Page, Track};
 use crate::theme::mix;
 
-const PAD: f32 = 28.0;
 const PINNED: f32 = 58.0;
 const COLUMN_HEAD: f32 = 34.0;
 const ARTIST_TOP: usize = 5;
+const NARROW: f32 = 520.0;
 
 /// Horizontal positions of the table columns for a given row rectangle.
 struct Columns {
+    /// Phones have no room for numbers and times
+    narrow: bool,
     number: f32,
     art: Option<f32>,
     title: f32,
@@ -33,6 +36,14 @@ struct Columns {
 impl Columns {
     fn new(row: Rect, kind: Kind, has_dates: bool) -> Self {
         let w = row.width();
+        if w < NARROW {
+            let art = (kind != Kind::Album).then_some(row.left() + 8.0);
+            let title = art.map_or(row.left() + 40.0, |a| a + 54.0);
+            let (more, heart) = (row.right() - 18.0, row.right() - 56.0);
+            let (number, time) = (row.left() + 18.0, heart);
+            let title_w = heart - 20.0 - title;
+            return Self { narrow: true, number, art, title, title_w, album: None, added: None, heart, time, more };
+        }
         let (more, time, heart) = (row.right() - 20.0, row.right() - 44.0, row.right() - 106.0);
         let number = row.left() + 24.0;
         let art = (kind != Kind::Album).then_some(row.left() + 50.0);
@@ -44,7 +55,7 @@ impl Columns {
         let split = title + (end - title) * 0.56;
         let album = wide.then(|| (split, end - split));
         let title_w = album.map_or(end, |a| a.0 - 16.0) - title;
-        Self { number, art, title, title_w, album, added, heart, time, more }
+        Self { narrow: false, number, art, title, title_w, album, added, heart, time, more }
     }
 }
 
@@ -107,11 +118,13 @@ impl App {
 
         let row_h = if self.settings.compact_rows { 44.0 } else { 56.0 };
         let cover_size = if rect.width() < 700.0 || rect.height() < 520.0 { 150.0 } else { 204.0 };
-        let header_h = cover_size + 56.0 + 82.0;
+        let stacked = rect.width() < NARROW;
+        let cover_size = if stacked { 196.0 } else { cover_size };
+        let header_h = if stacked { cover_size + 206.0 } else { cover_size + 56.0 + 82.0 };
         let column_h = if artist { 48.0 } else { COLUMN_HEAD + 8.0 };
         let table_h = visible as f32 * row_h;
         let more_h = if artist && page.tracks.len() > ARTIST_TOP { 44.0 } else { 0.0 };
-        let grid = super::pages::Grid::new(rect.width() - PAD * 2.0);
+        let grid = super::pages::Grid::new(rect.width() - pad() * 2.0);
         let releases: Vec<_> = page.releases.iter().filter(|r| self.in_artist_tab(&r.group)).cloned().collect();
         let disco_h = if page.releases.is_empty() {
             0.0
@@ -133,7 +146,7 @@ impl App {
         let moved = self.list_keys(ui, &page, visible);
 
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let out = ScrollArea::vertical().id_salt(("page", uri)).auto_shrink([false, false]).drag_to_scroll(false).show_viewport(ui, |ui, view| {
+        let out = ScrollArea::vertical().id_salt(("page", uri)).auto_shrink([false, false]).drag_to_scroll(phone::touch()).show_viewport(ui, |ui, view| {
             ui.set_height(total);
             let origin = ui.min_rect().min;
             let w = rect.width();
@@ -147,13 +160,13 @@ impl App {
             }
 
             let table = Rect::from_min_size(
-                Pos2::new(origin.x + PAD - 8.0, origin.y + header_h + column_h),
-                Vec2::new(w - PAD * 2.0 + 16.0, table_h),
+                Pos2::new(origin.x + pad() - 8.0, origin.y + header_h + column_h),
+                Vec2::new(w - pad() * 2.0 + 16.0, table_h),
             );
             let has_dates = page.tracks.iter().any(|t| t.added_at > 0);
             if artist {
                 line("Popular", 20.0, Display, t.text)
-                    .left(ui.painter(), Pos2::new(origin.x + PAD, table.top() - 26.0));
+                    .left(ui.painter(), Pos2::new(origin.x + pad(), table.top() - 26.0));
             } else {
                 let r = Rect::from_min_size(
                     Pos2::new(table.left(), table.top() - column_h),
@@ -189,7 +202,7 @@ impl App {
             if more_h > 0.0 {
                 let label = if expanded { "Show less" } else { "Show more" };
                 let l = line(label, 13.0, Semi, t.sub);
-                if link(ui, Pos2::new(origin.x + PAD, y + 22.0), l, "more", t.text).clicked()
+                if link(ui, Pos2::new(origin.x + pad(), y + 22.0), l, "more", t.text).clicked()
                     && !self.expanded_shelves.remove(uri)
                 {
                     self.expanded_shelves.insert(uri.to_string());
@@ -197,14 +210,14 @@ impl App {
                 y += more_h;
             }
             if disco_h > 0.0 {
-                line("Discography", 20.0, Display, t.text).left(ui.painter(), Pos2::new(origin.x + PAD, y + 34.0));
+                line("Discography", 20.0, Display, t.text).left(ui.painter(), Pos2::new(origin.x + pad(), y + 34.0));
                 let tabs = ["All", "Albums", "Singles & EPs", "Compilations"];
-                if let Some(i) = chips(ui, Pos2::new(origin.x + PAD, y + 74.0), &tabs, self.artist_tab, &t) {
+                if let Some(i) = chips(ui, Pos2::new(origin.x + pad(), y + 74.0), &tabs, self.artist_tab, &t) {
                     self.artist_tab = i;
                 }
                 y += 100.0;
                 for (i, r) in releases.iter().enumerate() {
-                    let cell = grid.cell(Pos2::new(origin.x + PAD, y), i);
+                    let cell = grid.cell(Pos2::new(origin.x + pad(), y), i);
                     let sub = if r.year > 0 { format!("{} • {}", r.year, r.group) } else { r.group.clone() };
                     self.card(ui, cell, &r.card, &sub);
                 }
@@ -222,7 +235,7 @@ impl App {
     /// Arrow keys select, Enter plays. Returns the newly selected row.
     fn list_keys(&mut self, ui: &Ui, page: &Page, rows: usize) -> Option<usize> {
         use egui::{Key, Modifiers};
-        if rows == 0 || self.menu.is_some() || self.fullscreen || ui.ctx().memory(|m| m.focused().is_some()) {
+        if rows == 0 || crate::os::is_tv() || self.menu.is_some() || self.fullscreen || ui.ctx().memory(|m| m.focused().is_some()) {
             return None;
         }
         let pressed = |k| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
@@ -252,21 +265,25 @@ impl App {
     fn page_header(&mut self, ui: &mut Ui, head: Rect, page: &Page, size: f32) {
         let t = self.theme;
         let p = ui.painter().clone();
-        let art = Rect::from_min_size(head.min + Vec2::new(PAD, 32.0), Vec2::splat(size));
+        let stacked = head.width() < NARROW;
+        let left = if stacked { head.center().x - size * 0.5 } else { head.left() + pad() };
+        let art = Rect::from_min_size(Pos2::new(left, head.top() + if stacked { 24.0 } else { 32.0 }), Vec2::splat(size));
         let shape = if page.kind == Kind::Artist { CoverShape::Circle } else { CoverShape::Rounded(8.0) };
         let radius = if page.kind == Kind::Artist { size * 0.5 } else { 8.0 };
         widgets::shadow(&p, art, radius, 36, if t.dark { 120 } else { 60 });
         cover(ui, art, page.cover.as_deref(), shape, page.kind == Kind::Liked, &t);
 
-        let x = art.right() + 26.0;
-        let w = head.right() - x - PAD;
+        let (x, w) = match stacked {
+            true => (head.left() + pad(), head.width() - pad() * 2.0),
+            false => (art.right() + 26.0, head.right() - art.right() - 26.0 - pad()),
+        };
         let title_size =
             [64.0, 52.0, 42.0, 34.0, 28.0].into_iter().find(|s| line(&page.name, *s, Display, t.text).width(&p) <= w);
-        let title_size = title_size.unwrap_or(28.0).min(size * 0.32);
-        let has_desc = !page.description.is_empty();
+        let title_size = title_size.unwrap_or(28.0).min(if stacked { 34.0 } else { size * 0.32 });
+        let has_desc = !page.description.is_empty() && !stacked;
 
         // Stack upwards from the bottom edge of the cover.
-        let mut y = art.bottom() - 12.0;
+        let mut y = if stacked { art.bottom() + 78.0 } else { art.bottom() - 12.0 };
         let mut mx = x;
         let by = if page.kind == Kind::Artist { &[][..] } else { &page.by[..] };
         for (i, b) in by.iter().enumerate() {
@@ -296,7 +313,7 @@ impl App {
         }
         let meta = if by.is_empty() { meta.join("  •  ") } else { format!("  •  {}", meta.join("  •  ")) };
         let soft = mix(t.sub, t.text, 0.35);
-        line(&meta, 13.5, Regular, soft).max(head.right() - PAD - mx).left(&p, Pos2::new(mx, y));
+        line(&meta, 13.5, Regular, soft).max(head.right() - pad() - mx).left(&p, Pos2::new(mx, y));
         y -= 26.0;
         if has_desc {
             line(&page.description, 13.0, Regular, soft).max(w).left(&p, Pos2::new(x, y));
@@ -305,15 +322,17 @@ impl App {
         y -= title_size * 0.5 - 4.0;
         line(&page.name, title_size, Display, t.text).max(w).left(&p, Pos2::new(x - title_size * 0.04, y));
         y -= title_size * 0.5 + 12.0;
-        line(page.kind.label(), 13.0, Semi, t.text).left(&p, Pos2::new(x, y));
+        if !stacked {
+            line(page.kind.label(), 13.0, Semi, t.text).left(&p, Pos2::new(x, y));
+        }
 
         // Actions
         let y = head.bottom() - 40.0;
         let live = self.is_context(&page.uri) && self.is_playing();
-        if play_button(ui, Pos2::new(head.left() + PAD + 26.0, y), 52.0, live, "play_page", (t.accent, t.on_accent)).clicked() {
+        if play_button(ui, Pos2::new(head.left() + pad() + 26.0, y), 52.0, live, "play_page", (t.accent, t.on_accent)).clicked() {
             self.play_context(&page.uri);
         }
-        let mut x = head.left() + PAD + 82.0;
+        let mut x = head.left() + pad() + 82.0;
         let mut action = |ui: &Ui, ic, label| {
             let r = IconButton::new(ic, label, t.sub).size(23.0).show(ui, Pos2::new(x, y), label, &t);
             x += 44.0;
@@ -332,7 +351,7 @@ impl App {
             self.toast("Link copied", false);
         }
         if page.kind != Kind::Artist && page.tracks.len() > 8 {
-            let field = Rect::from_min_size(Pos2::new(head.right() - PAD - 220.0, y - 18.0), Vec2::new(220.0, 36.0));
+            let field = Rect::from_min_size(Pos2::new(head.right() - pad() - 220.0, y - 18.0), Vec2::new(220.0, 36.0));
             if field.left() > x {
                 self.filter_field(ui, field, "header");
             }
@@ -362,20 +381,20 @@ impl App {
         p.hline(bar.x_range(), bar.bottom(), Stroke::new(1.0_f32, t.line));
         let y = bar.top() + PINNED * 0.5;
         let live = self.is_context(&page.uri) && self.is_playing();
-        if play_button(ui, Pos2::new(bar.left() + PAD + 18.0, y), 38.0, live, "play_pinned", (t.accent, t.on_accent)).clicked() {
+        if play_button(ui, Pos2::new(bar.left() + pad() + 18.0, y), 38.0, live, "play_pinned", (t.accent, t.on_accent)).clicked() {
             self.play_context(&page.uri);
         }
         let filter = !artist && page.tracks.len() > 8 && bar.width() > 620.0;
-        let w = bar.width() - PAD * 2.0 - 52.0 - if filter { 240.0 } else { 0.0 };
-        line(&page.name, 18.0, Display, t.text).max(w).left(&p, Pos2::new(bar.left() + PAD + 50.0, y));
+        let w = bar.width() - pad() * 2.0 - 52.0 - if filter { 240.0 } else { 0.0 };
+        line(&page.name, 18.0, Display, t.text).max(w).left(&p, Pos2::new(bar.left() + pad() + 50.0, y));
         if filter {
-            let field = Rect::from_min_size(Pos2::new(bar.right() - PAD - 220.0, y - 17.0), Vec2::new(220.0, 34.0));
+            let field = Rect::from_min_size(Pos2::new(bar.right() - pad() - 220.0, y - 17.0), Vec2::new(220.0, 34.0));
             self.filter_field(ui, field, "pinned");
         }
         if !artist {
             let r = Rect::from_min_size(
-                Pos2::new(bar.left() + PAD - 8.0, bar.top() + PINNED),
-                Vec2::new(bar.width() - PAD * 2.0 + 16.0, COLUMN_HEAD),
+                Pos2::new(bar.left() + pad() - 8.0, bar.top() + PINNED),
+                Vec2::new(bar.width() - pad() * 2.0 + 16.0, COLUMN_HEAD),
             );
             self.column_head(ui, r, page.kind, page.tracks.iter().any(|t| t.added_at > 0), "pinned");
         }
@@ -387,9 +406,11 @@ impl App {
         let c = Columns::new(r, kind, has_dates);
         let y = r.center().y;
         let p = ui.painter();
-        line("#", 12.0, Num, t.sub).center(p, Pos2::new(c.number, y));
+        if !c.narrow {
+            line("#", 12.0, Num, t.sub).center(p, Pos2::new(c.number, y));
+        }
         let heads = [
-            Some((c.title, "Title", Sort::Title)),
+            Some((if c.narrow { r.left() + 8.0 } else { c.title }, "Title", Sort::Title)),
             c.album.map(|a| (a.0, "Album", Sort::Album)),
             c.added.map(|x| (x, "Date added", Sort::Added)),
         ];
@@ -407,12 +428,14 @@ impl App {
                 self.sort_by(sort);
             }
         }
-        let clock = Rect::from_center_size(Pos2::new(c.time - 12.0, y), Vec2::splat(24.0));
-        let resp = hit(ui, clock, (id, "duration"), "Sort by duration");
-        let on = self.list.sort == Sort::Duration;
-        glyph(p, clock.center(), icon::CLOCK, 15.0, if on { t.accent } else { mix(t.sub, t.text, hover_t(ui, &resp)) }, false);
-        if resp.clicked() {
-            self.sort_by(Sort::Duration);
+        if !c.narrow {
+            let clock = Rect::from_center_size(Pos2::new(c.time - 12.0, y), Vec2::splat(24.0));
+            let resp = hit(ui, clock, (id, "duration"), "Sort by duration");
+            let on = self.list.sort == Sort::Duration;
+            glyph(p, clock.center(), icon::CLOCK, 15.0, if on { t.accent } else { mix(t.sub, t.text, hover_t(ui, &resp)) }, false);
+            if resp.clicked() {
+                self.sort_by(Sort::Duration);
+            }
         }
         p.hline(r.x_range().shrink(8.0), r.bottom(), Stroke::new(1.0_f32, fade(t.text, 0.09)));
     }
@@ -441,11 +464,13 @@ impl App {
         let y = r.center().y;
         let id = ui.id().with(("row", slot, &track.uri));
         let resp = ui.interact(r, id, Sense::click());
+        widgets::keep_in_view(ui, &resp);
         let resp = labelled(resp, egui::WidgetType::Button, &format!("{} by {}", track.title, track.artist_line()));
-        let hovered = ui.rect_contains_pointer(r) && self.menu.is_none();
-        let selected = self.list.selected == Some(slot);
+        let touch = phone::touch();
+        let hovered = !touch && ui.rect_contains_pointer(r) && self.menu.is_none();
+        let selected = !touch && self.list.selected == Some(slot);
         let p = ui.painter();
-        if hovered || selected {
+        if hovered || selected || (touch && resp.is_pointer_button_down_on()) {
             p.rect_filled(r, rounding(6.0), fade(t.text, if selected { 0.11 } else { 0.07 }));
         }
 
@@ -455,6 +480,8 @@ impl App {
         let play = if hovered { Some(hit(ui, num, (slot, "play"), if playing { "Pause" } else { "Play" })) } else { None };
         if hovered {
             glyph(p, num.center(), if playing { icon::PAUSE } else { icon::PLAY }, 16.0, t.text, true);
+        } else if c.narrow && c.art.is_some() {
+            // The accent-coloured title marks the current song.
         } else if current {
             self.animate |= playing;
             equalizer(p, num.center(), t.accent, playing);
@@ -479,7 +506,12 @@ impl App {
             ax += 21.0;
         }
         let sub = if hovered { mix(t.sub, t.text, 0.5) } else { t.sub };
-        self.artist_links(ui, Pos2::new(ax, ay), c.title_w - (ax - c.title), track, 12.5, sub);
+        if touch {
+            // A finger aiming for the row must not land on an artist; the menu leads there.
+            line(&track.artist_line(), 12.5, Regular, sub).max(c.title_w - (ax - c.title)).left(p, Pos2::new(ax, ay));
+        } else {
+            self.artist_links(ui, Pos2::new(ax, ay), c.title_w - (ax - c.title), track, 12.5, sub);
+        }
         if let Some((x, w)) = c.album {
             let l = line(&track.album.name, 13.0, Regular, sub).max(w);
             if link(ui, Pos2::new(x, y), l, (slot, "album"), t.text).clicked() {
@@ -491,15 +523,17 @@ impl App {
             line(&when, 13.0, Regular, sub).left(p, Pos2::new(x, y));
         }
         self.heart(ui, Pos2::new(c.heart, y), &track.uri, 17.0, hovered);
-        line(&text::time(track.duration_ms), 13.0, Num, sub).right(p, Pos2::new(c.time, y));
-        if hovered {
+        if !c.narrow {
+            line(&text::time(track.duration_ms), 13.0, Num, sub).right(p, Pos2::new(c.time, y));
+        }
+        if hovered || touch {
             let b = IconButton::new(icon::DOTS_THREE, "More", t.sub).size(20.0);
             if b.show(ui, Pos2::new(c.more, y), (slot, "more"), &t).clicked() {
                 self.open_track_menu(Pos2::new(c.more, y + 14.0), track, context);
             }
         }
 
-        if play.is_some_and(|p| p.clicked()) || resp.double_clicked() {
+        if play.is_some_and(|p| p.clicked()) || resp.double_clicked() || ((touch || crate::os::is_tv()) && resp.clicked()) {
             self.play_track(track, context);
         } else if resp.clicked() {
             self.list.selected = Some(slot);
@@ -515,15 +549,15 @@ fn skeleton(ui: &Ui, rect: Rect, t: &crate::theme::Theme) {
     let block = |x: f32, y: f32, w: f32, h: f32, r: f32| {
         p.rect_filled(Rect::from_min_size(rect.min + Vec2::new(x, y), Vec2::new(w, h)), rounding(r), c);
     };
-    block(PAD, 32.0, 204.0, 204.0, 8.0);
-    block(PAD + 230.0, 130.0, (rect.width() * 0.4).min(420.0), 44.0, 8.0);
-    block(PAD + 230.0, 206.0, 190.0, 14.0, 5.0);
-    block(PAD, 262.0, 52.0, 52.0, 26.0);
+    block(pad(), 32.0, 204.0, 204.0, 8.0);
+    block(pad() + 230.0, 130.0, (rect.width() * 0.4).min(420.0), 44.0, 8.0);
+    block(pad() + 230.0, 206.0, 190.0, 14.0, 5.0);
+    block(pad(), 262.0, 52.0, 52.0, 26.0);
     let mut y = 372.0;
     while y < rect.height() {
-        block(PAD + 44.0, y, 42.0, 42.0, 4.0);
-        block(PAD + 98.0, y + 5.0, 210.0, 12.0, 5.0);
-        block(PAD + 98.0, y + 25.0, 130.0, 10.0, 5.0);
+        block(pad() + 44.0, y, 42.0, 42.0, 4.0);
+        block(pad() + 98.0, y + 5.0, 210.0, 12.0, 5.0);
+        block(pad() + 98.0, y + 25.0, 130.0, 10.0, 5.0);
         y += 56.0;
     }
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(40));

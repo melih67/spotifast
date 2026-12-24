@@ -7,13 +7,13 @@ use egui_phosphor::regular as icon;
 
 use super::text::{Weight::*, line};
 use super::widgets::{self, *};
+use super::phone::{self, pad};
 use super::App;
 use crate::model::{Card, Command, Kind};
 use crate::soloist::{self, Setup};
 use crate::theme::{Theme, mix};
 use crate::{images, os};
 
-const PAD: f32 = 28.0;
 const CARD_GAP: f32 = 4.0;
 const CARD_PAD: f32 = 10.0;
 
@@ -49,7 +49,7 @@ impl App {
         }
         let t = self.theme;
         let resp = hit(ui, r, ("card", &c.uri, r.left() as i32), &c.name);
-        let over = ui.rect_contains_pointer(r) && self.menu.is_none();
+        let over = !phone::touch() && ui.rect_contains_pointer(r) && self.menu.is_none();
         let h = ui.ctx().animate_bool_with_time(resp.id.with("over"), over, 0.12);
         let p = ui.painter();
         if h > 0.0 {
@@ -89,14 +89,14 @@ impl App {
         }
         let t = self.theme;
         let w = ui.available_width();
-        let grid = Grid::new(w - PAD * 2.0);
+        let grid = Grid::new(w - pad() * 2.0);
         let (head, _) = ui.allocate_exact_size(Vec2::new(w, 48.0), Sense::hover());
         let y = head.center().y + 5.0;
-        line(title, 20.0, Display, t.text).left(ui.painter(), Pos2::new(head.left() + PAD, y));
+        line(title, 20.0, Display, t.text).left(ui.painter(), Pos2::new(head.left() + pad(), y));
         let mut open = self.expanded_shelves.contains(title);
         if cards.len() > grid.columns {
             let l = line(if open { "Show less" } else { "Show all" }, 12.5, Semi, t.sub);
-            let x = head.right() - PAD - l.width(ui.painter());
+            let x = head.right() - pad() - l.width(ui.painter());
             if link(ui, Pos2::new(x, y), l, ("all", title), t.text).clicked() {
                 open = !open;
                 if !self.expanded_shelves.remove(title) {
@@ -112,7 +112,7 @@ impl App {
                 Kind::Playlist | Kind::Liked if !c.subtitle.is_empty() => format!("By {}", c.subtitle),
                 _ => c.subtitle.clone(),
             };
-            self.card(ui, grid.cell(area.min + Vec2::new(PAD, 0.0), i), c, &sub);
+            self.card(ui, grid.cell(area.min + Vec2::new(pad(), 0.0), i), c, &sub);
         }
     }
 
@@ -141,9 +141,9 @@ impl App {
         }
         let mut hovered: Option<Card> = None;
 
-        ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).drag_to_scroll(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).drag_to_scroll(phone::touch()).show(ui, |ui| {
             let w = ui.available_width();
-            let columns = ((w - PAD * 2.0) / 250.0).floor().clamp(2.0, 4.0) as usize;
+            let columns = ((w - pad() * 2.0) / 250.0).floor().clamp(2.0, 4.0) as usize;
             let rows = tiles.len().min(8).div_ceil(columns);
             let head_h = 78.0 + rows as f32 * 66.0 + 10.0;
             let (head, _) = ui.allocate_exact_size(Vec2::new(w, head_h), Sense::hover());
@@ -158,13 +158,13 @@ impl App {
             let name = library.display_name.split_whitespace().next().unwrap_or("");
             let hello = if name.is_empty() { greeting.to_string() } else { format!("{greeting}, {name}") };
             line(&hello, 29.0, Display, t.text)
-                .max(w - PAD * 2.0)
-                .left(ui.painter(), Pos2::new(head.left() + PAD, head.top() + 43.0));
+                .max(w - pad() * 2.0)
+                .left(ui.painter(), Pos2::new(head.left() + pad(), head.top() + 43.0));
 
-            let tw = (w - PAD * 2.0 - 10.0 * (columns - 1) as f32) / columns as f32;
+            let tw = (w - pad() * 2.0 - 10.0 * (columns - 1) as f32) / columns as f32;
             for (i, c) in tiles.iter().take(rows * columns).take(8).enumerate() {
                 let min = Pos2::new(
-                    head.left() + PAD + (i % columns) as f32 * (tw + 10.0),
+                    head.left() + pad() + (i % columns) as f32 * (tw + 10.0),
                     head.top() + 78.0 + (i / columns) as f32 * 66.0,
                 );
                 if self.tile(ui, Rect::from_min_size(min, Vec2::new(tw, 56.0)), c) {
@@ -213,7 +213,7 @@ impl App {
     fn tile(&mut self, ui: &Ui, r: Rect, c: &Card) -> bool {
         let t = self.theme;
         let resp = hit(ui, r, ("tile", &c.uri), &c.name);
-        let over = ui.rect_contains_pointer(r) && self.menu.is_none();
+        let over = !phone::touch() && ui.rect_contains_pointer(r) && self.menu.is_none();
         let h = ui.ctx().animate_bool_with_time(resp.id.with("over"), over, 0.12);
         let p = ui.painter();
         p.rect_filled(r, rounding(7.0), fade(t.text, 0.08 + 0.08 * h));
@@ -260,7 +260,7 @@ impl App {
             return;
         };
         if self.search.loading {
-            let at = Pos2::new(rect.right() - PAD - 8.0, rect.top() + 36.0);
+            let at = Pos2::new(rect.right() - pad() - 8.0, rect.top() + 36.0);
             spinner(ui.painter(), at, 8.0, t.sub);
         }
         let empty = results.tracks.is_empty()
@@ -273,21 +273,21 @@ impl App {
             return;
         }
         let tabs = ["All", "Songs", "Artists", "Albums", "Playlists"];
-        if let Some(i) = chips(ui, Pos2::new(rect.left() + PAD, rect.top() + 36.0), &tabs, self.search.tab, &t) {
+        if let Some(i) = chips(ui, Pos2::new(rect.left() + pad(), rect.top() + 36.0), &tabs, self.search.tab, &t) {
             self.search.tab = i;
         }
         let area = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 64.0), rect.max);
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("results").max_rect(area));
         ui.set_clip_rect(area);
         let tab = self.search.tab;
-        ScrollArea::vertical().id_salt(("results", &results.query, tab)).auto_shrink([false, false]).drag_to_scroll(false).show(&mut ui, |ui| {
+        ScrollArea::vertical().id_salt(("results", &results.query, tab)).auto_shrink([false, false]).drag_to_scroll(phone::touch()).show(&mut ui, |ui| {
             let w = ui.available_width();
             let grid_of = |app: &mut Self, ui: &mut Ui, cards: &[Card]| {
-                let grid = Grid::new(w - PAD * 2.0);
+                let grid = Grid::new(w - pad() * 2.0);
                 let h = cards.len().div_ceil(grid.columns) as f32 * (grid.height + CARD_GAP) + 20.0;
                 let (r, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
                 for (i, c) in cards.iter().enumerate() {
-                    app.card(ui, grid.cell(r.min + Vec2::new(PAD, 0.0), i), c, &c.subtitle);
+                    app.card(ui, grid.cell(r.min + Vec2::new(pad(), 0.0), i), c, &c.subtitle);
                 }
             };
             match tab {
@@ -300,21 +300,21 @@ impl App {
                         Some(top) => {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(w, 48.0 + 4.0 * 56.0 + 8.0), Sense::hover());
                             let y = r.top() + 24.0;
-                            let split = r.left() + PAD + (w * 0.36).min(400.0);
-                            line("Top result", 20.0, Display, t.text).left(ui.painter(), Pos2::new(r.left() + PAD, y));
+                            let split = r.left() + pad() + (w * 0.36).min(400.0);
+                            line("Top result", 20.0, Display, t.text).left(ui.painter(), Pos2::new(r.left() + pad(), y));
                             line("Songs", 20.0, Display, t.text).left(ui.painter(), Pos2::new(split + 30.0, y));
-                            let card = Rect::from_min_max(Pos2::new(r.left() + PAD, r.top() + 48.0), Pos2::new(split, r.bottom() - 8.0));
+                            let card = Rect::from_min_max(Pos2::new(r.left() + pad(), r.top() + 48.0), Pos2::new(split, r.bottom() - 8.0));
                             self.top_result(ui, card, &top);
                             for (i, tr) in results.tracks.iter().take(4).enumerate() {
                                 let min = Pos2::new(split + 16.0, r.top() + 48.0 + i as f32 * 56.0);
-                                let row = Rect::from_min_max(min, Pos2::new(r.right() - PAD + 8.0, min.y + 56.0));
+                                let row = Rect::from_min_max(min, Pos2::new(r.right() - pad() + 8.0, min.y + 56.0));
                                 self.track_row(ui, row, tr, i, i + 1, Kind::Artist, None, false);
                             }
                         }
                         None => {
                             let (r, _) = ui.allocate_exact_size(Vec2::new(w, 44.0), Sense::hover());
                             line("Songs", 20.0, Display, t.text)
-                                .left(ui.painter(), Pos2::new(r.left() + PAD, r.center().y));
+                                .left(ui.painter(), Pos2::new(r.left() + pad(), r.center().y));
                             self.result_tracks(ui, &results.tracks, 5);
                         }
                     }
@@ -331,7 +331,7 @@ impl App {
         let w = ui.available_width();
         for (i, tr) in tracks.iter().take(limit).enumerate() {
             let (r, _) = ui.allocate_exact_size(Vec2::new(w, 56.0), Sense::hover());
-            self.track_row(ui, r.shrink2(Vec2::new(PAD - 8.0, 0.0)), tr, i, i + 1, Kind::Artist, None, false);
+            self.track_row(ui, r.shrink2(Vec2::new(pad() - 8.0, 0.0)), tr, i, i + 1, Kind::Artist, None, false);
         }
         ui.add_space(16.0);
     }
@@ -339,7 +339,7 @@ impl App {
     fn top_result(&mut self, ui: &Ui, r: Rect, c: &Card) {
         let t = self.theme;
         let resp = hit(ui, r, "top_result", &c.name);
-        let over = ui.rect_contains_pointer(r);
+        let over = !phone::touch() && ui.rect_contains_pointer(r);
         let h = ui.ctx().animate_bool_with_time(resp.id.with("over"), over, 0.12);
         let p = ui.painter();
         p.rect_filled(r, rounding(10.0), mix(t.raised, t.hover, h));
@@ -375,14 +375,14 @@ impl App {
             return;
         }
         let y = rect.top() + 40.0;
-        line("Recent searches", 20.0, Display, t.text).left(ui.painter(), Pos2::new(rect.left() + PAD, y));
+        line("Recent searches", 20.0, Display, t.text).left(ui.painter(), Pos2::new(rect.left() + pad(), y));
         let l = line("Clear", 12.5, Semi, t.sub);
-        let x = rect.right() - PAD - l.width(ui.painter());
+        let x = rect.right() - pad() - l.width(ui.painter());
         let mut clear = link(ui, Pos2::new(x, y), l, "clear_history", t.text).clicked();
         let mut remove = None;
         for (i, q) in self.search.history.clone().iter().enumerate() {
-            let min = Pos2::new(rect.left() + PAD - 8.0, y + 30.0 + i as f32 * 46.0);
-            let r = Rect::from_min_size(min, Vec2::new(rect.width() - PAD * 2.0 + 16.0, 46.0));
+            let min = Pos2::new(rect.left() + pad() - 8.0, y + 30.0 + i as f32 * 46.0);
+            let r = Rect::from_min_size(min, Vec2::new(rect.width() - pad() * 2.0 + 16.0, 46.0));
             let resp = hit(ui, r, ("history", i), q);
             if ui.rect_contains_pointer(r) {
                 ui.painter().rect_filled(r, rounding(6.0), fade(t.text, 0.07));
@@ -411,12 +411,20 @@ impl App {
     // ───────────── onboarding ─────────────
 
     fn signed_out(&mut self, ui: &mut Ui) {
+        if self.pairing_code(ui) {
+            return;
+        }
         let t = self.theme;
         let c = ui.max_rect().center();
         let why = self.session_error.clone().unwrap_or_default();
         let first = why == "not signed in";
         let (title, detail) = if first {
-            ("Sign in to see your library", "Your browser opens Spotify's own sign-in page. Spotifast never sees your password.")
+            let detail = if crate::remote::enabled() {
+                "Sign in with a code on Spotify's own site."
+            } else {
+                "Your browser opens Spotify's own sign-in page. Spotifast never sees your password."
+            };
+            ("Sign in to see your library", detail)
         } else {
             ("Your library is unavailable", why.as_str())
         };
@@ -466,7 +474,9 @@ impl App {
                 "Spotify gives every Premium account its own free key. It stays on this computer.",
                 [
                     "Create a Soloist API key on Spotify's site and copy it".to_string(),
-                    if cfg!(windows) {
+                    if cfg!(target_os = "macos") {
+                        "Choose “Enter key”, paste it in the window that opens and press Enter".to_string()
+                    } else if cfg!(windows) {
                         "Choose “Enter key”, paste it with a right click and press Enter".to_string()
                     } else {
                         "Run the copied command in a terminal and paste the key".to_string()
@@ -475,7 +485,7 @@ impl App {
                 ],
                 "Get a key",
                 "https://developer.spotify.com/dashboard/soloist",
-                if cfg!(windows) { "Enter key" } else { "Copy command" },
+                if cfg!(any(windows, target_os = "macos")) { "Enter key" } else { "Copy command" },
             ),
         };
         let t = self.theme;

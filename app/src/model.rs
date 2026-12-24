@@ -337,6 +337,8 @@ pub enum Command {
     LoadLyrics(String),
     LoadRecent,
     LoadDevices,
+    /// Continue playback on another device (remote control only).
+    Transfer(String),
     Search(String),
     Login,
     /// Restart Soloist with new audio settings, resuming where playback was.
@@ -357,6 +359,8 @@ pub enum Event {
     /// Metadata session state: None while healthy, otherwise why it is unavailable.
     Session(Option<String>),
     EngineError(String),
+    /// A code to sign in with, shown until the library arrives
+    Pairing(Option<crate::auth::Pairing>),
     Raise,
     /// A URI, link or view name handed over by a second launch
     Open(String),

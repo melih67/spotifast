@@ -3,8 +3,13 @@
 use eframe::egui::ColorImage;
 use ttf_parser::{GlyphId, gsub::SubstitutionSubtable};
 
-const FONTS: &[&str] =
-    &["/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", "/usr/share/fonts/noto/NotoColorEmoji.ttf"];
+const FONTS: &[&str] = &[
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf",
+    // Android, which uses this module too
+    "/system/fonts/NotoColorEmoji.ttf",
+];
 
 pub struct EmojiFont(ttf_parser::Face<'static>);
 

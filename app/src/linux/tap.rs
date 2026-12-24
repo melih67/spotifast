@@ -28,6 +28,8 @@ fn find_stream(pid: &str, clients: &[Value], inputs: &[Value]) -> Option<u64> {
     number(&input["index"])
 }
 
+pub const AVAILABLE: bool = true;
+
 /// Feed `tap` with what process `pid` is playing until nobody is watching or the stream ends.
 pub async fn listen(tap: &Arc<Tap>, pid: u32) -> Result<()> {
     let (clients, inputs) = tokio::join!(pactl("clients"), pactl("sink-inputs"));

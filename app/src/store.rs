@@ -11,10 +11,16 @@ use serde::{Serialize, de::DeserializeOwned};
 const VERSION: &str = "v3";
 
 pub fn config_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    return crate::os::data_dir().unwrap_or_default().join("config");
+    #[cfg(not(target_os = "android"))]
     dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("spotifast")
 }
 
 pub fn cache_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    return crate::os::data_dir().unwrap_or_default().join("cache");
+    #[cfg(not(target_os = "android"))]
     dirs::cache_dir().unwrap_or_else(|| PathBuf::from(".")).join("spotifast")
 }
 

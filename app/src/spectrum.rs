@@ -8,6 +8,9 @@ use std::f32::consts::PI;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::analysis::Analysis;
+use crate::model::{Player, Status};
+
 pub const BANDS: usize = 48;
 pub const RATE: f32 = 44_100.0;
 const FFT: usize = 2048;
@@ -41,6 +44,38 @@ pub struct Tap {
 }
 
 static TAP: OnceLock<Arc<Tap>> = OnceLock::new();
+/// What is playing and its analysis, for systems where the sound cannot be read back
+static SONG: Mutex<Option<Song>> = Mutex::new(None);
+
+struct Song {
+    player: Player,
+    /// With the track it belongs to
+    analysis: Option<(String, Analysis)>,
+}
+
+/// Whether the visuals work from Spotify's analysis instead of the sound itself.
+pub fn needs_analysis() -> bool {
+    !crate::os::tap::AVAILABLE || crate::remote::enabled()
+}
+
+/// Whether a visual is on screen.
+pub fn wanted() -> bool {
+    TAP.get().is_some_and(|t| t.wanted())
+}
+
+pub fn follow(player: &Player) {
+    if needs_analysis() {
+        let mut song = SONG.lock().unwrap();
+        let analysis = song.take().and_then(|s| s.analysis);
+        *song = Some(Song { player: player.clone(), analysis });
+    }
+}
+
+pub fn set_analysis(uri: String, analysis: Analysis) {
+    if let Some(song) = SONG.lock().unwrap().as_mut() {
+        song.analysis = Some((uri, analysis));
+    }
+}
 
 pub fn init(rt: &tokio::runtime::Handle) {
     let now = Instant::now();
@@ -85,9 +120,19 @@ impl Tap {
 }
 
 async fn run(tap: Arc<Tap>) {
+    let mut imagined = Frame::default();
     loop {
         if !tap.wanted() {
             tap.wake.notified().await;
+            continue;
+        }
+        if needs_analysis() {
+            if let Some(song) = SONG.lock().unwrap().as_ref() {
+                if imagine(song, &mut imagined) {
+                    *tap.frame.lock().unwrap() = (imagined, Instant::now());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(16)).await;
             continue;
         }
         let Some(pid) = crate::soloist::pid() else {
@@ -98,6 +143,33 @@ async fn run(tap: Arc<Tap>) {
             log::debug!("audio tap: {e}");
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
+    }
+}
+
+/// Next frame according to the analysis of the song. False while there is nothing to show.
+fn imagine(song: &Song, f: &mut Frame) -> bool {
+    let Some(track) = &song.player.track else { return false };
+    let Some((_, a)) = song.analysis.as_ref().filter(|a| a.0 == track.uri) else { return false };
+    if song.player.status != Status::Playing {
+        return false;
+    }
+    let at = song.player.live_position_ms() as f32 / 1000.0;
+    for (value, target) in f.bands.iter_mut().zip(a.bands(at)) {
+        let speed = if target > *value { 0.45 } else { 0.12 };
+        *value += (target - *value) * speed;
+    }
+    f.summarize();
+    let (beats, since) = a.beat(at);
+    f.beats = beats;
+    f.beat = (-since * 5.0).exp();
+    true
+}
+
+impl Frame {
+    /// Bass, middle and treble from the bands.
+    fn summarize(&mut self) {
+        let mean = |r: std::ops::Range<usize>| self.bands[r.clone()].iter().sum::<f32>() / r.len() as f32;
+        (self.bass, self.mid, self.treble) = (mean(0..9), mean(9..30), mean(30..BANDS));
     }
 }
 
@@ -158,9 +230,8 @@ impl Analyzer {
             let speed = if target > *value { 0.55 } else { 0.13 };
             *value += (target - *value) * speed;
         }
-        let mean = |r: std::ops::Range<usize>| f.bands[r.clone()].iter().sum::<f32>() / r.len() as f32;
-        let (bass, mid, treble) = (mean(0..9), mean(9..30), mean(30..BANDS));
-        (f.bass, f.mid, f.treble) = (bass, mid, treble);
+        f.summarize();
+        let bass = f.bass;
 
         // A beat is a sudden rise of the bass above its recent average.
         self.since_beat += 1;

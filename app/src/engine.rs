@@ -13,8 +13,9 @@ use tokio::task::JoinHandle;
 use crate::api::Api;
 use crate::model::{Card, Command, Event, Library, Page, Player, Settings, Status};
 use crate::os::media::MediaControls;
+use crate::remote::{self, RemoteLink};
 use crate::soloist::{self, LinkEvent, SoloistLink, Update};
-use crate::{auth, store};
+use crate::{auth, spectrum, store};
 
 /// A cached page younger than this is shown without refetching.
 const PAGE_FRESH_SECS: u64 = 120;
@@ -47,13 +48,13 @@ impl Events {
 
 /// The metadata session, connected on demand and replaced when it dies.
 #[derive(Clone)]
-struct Session {
+pub struct Session {
     api: Arc<Mutex<Option<Arc<Api>>>>,
     events: Events,
 }
 
 impl Session {
-    async fn get(&self) -> Result<Arc<Api>> {
+    pub async fn get(&self) -> Result<Arc<Api>> {
         let mut slot = self.api.lock().await;
         if let Some(api) = slot.as_ref().filter(|a| a.is_alive()) {
             return Ok(api.clone());
@@ -73,7 +74,7 @@ impl Session {
         }
     }
 
-    async fn reset(&self) {
+    pub async fn reset(&self) {
         *self.api.lock().await = None;
     }
 }
@@ -85,15 +86,46 @@ pub fn spawn(rt: &Handle, settings: Settings, events: Events) -> (mpsc::Unbounde
     (tx, task)
 }
 
+/// The player behind the app: Soloist on this computer, or a device controlled over Connect.
+#[derive(Clone)]
+enum Link {
+    Local(SoloistLink),
+    Remote(RemoteLink),
+}
+
+impl Link {
+    fn command(&self, name: &str, args: serde_json::Value) {
+        match self {
+            Link::Local(l) => l.command(name, args),
+            Link::Remote(l) => l.command(name, args),
+        }
+    }
+
+    fn restart(&self, settings: Settings) {
+        match self {
+            Link::Local(l) => l.restart(settings),
+            Link::Remote(l) => l.command("reconnect", json!({})),
+        }
+    }
+
+    async fn stop(&self) {
+        if let Link::Local(l) = self {
+            l.stop().await;
+        }
+    }
+}
+
 struct Engine {
     settings: Settings,
-    link: SoloistLink,
+    link: Link,
     session: Session,
     events: Events,
     player: Player,
     device: Option<String>,
     /// Position to resume from once a restarted Soloist is back.
     resume: Option<u64>,
+    /// Track whose analysis was last asked for
+    analysed: Option<String>,
 }
 
 async fn run(
@@ -102,8 +134,14 @@ async fn run(
     mut commands: mpsc::UnboundedReceiver<Command>,
     events: Events,
 ) {
-    let (link, mut soloist) = SoloistLink::start(settings.clone());
     let session = Session { api: Default::default(), events: events.clone() };
+    let (link, mut updates) = if remote::enabled() {
+        let (link, updates) = RemoteLink::start(session.clone());
+        (Link::Remote(link), updates)
+    } else {
+        let (link, updates) = SoloistLink::start(settings.clone());
+        (Link::Local(link), updates)
+    };
     let raise = events.clone();
     let media = MediaControls::new(cmd_tx, Arc::new(move || raise.emit(Event::Raise))).await;
 
@@ -117,12 +155,15 @@ async fn run(
         events,
         device: None,
         resume: None,
+        analysed: None,
     };
+    let mut visuals = tokio::time::interval(Duration::from_millis(500));
     let mut resync = tokio::time::interval(Duration::from_secs(30));
     loop {
         tokio::select! {
-            Some(ev) = soloist.recv() => {
-                e.on_soloist(ev);
+            Some(ev) = updates.recv() => {
+                e.on_link(ev);
+                spectrum::follow(&e.player);
                 if let Some(m) = &media {
                     m.update(&e.player).await;
                 }
@@ -134,6 +175,7 @@ async fn run(
                 }
                 Some(c) => e.on_command(c),
             },
+            _ = visuals.tick(), if spectrum::needs_analysis() => e.analyse(),
             _ = resync.tick() => {
                 if e.player.connected && e.player.is_playing() {
                     e.link.command("get_state", json!({}));
@@ -148,8 +190,13 @@ impl Engine {
         self.events.emit(Event::Player(self.player.clone()));
     }
 
-    fn on_soloist(&mut self, ev: LinkEvent) {
+    fn on_link(&mut self, ev: LinkEvent) {
         match ev {
+            LinkEvent::Up if matches!(self.link, Link::Remote(_)) => {
+                self.player.connected = true;
+                self.player.logged_in = true;
+                self.publish();
+            }
             LinkEvent::Up => {
                 self.player.connected = true;
                 self.device = soloist::device_id();
@@ -171,6 +218,14 @@ impl Engine {
                 self.player.connected = false;
                 self.events.emit(Event::EngineError(msg));
                 self.publish();
+            }
+            LinkEvent::Notice(text) => self.events.error(text),
+            LinkEvent::Remote(state) => {
+                self.device = state.target;
+                self.player = state.player;
+                self.publish();
+                self.events.emit(Event::Queue(state.queue));
+                self.events.emit(Event::Devices(state.devices));
             }
             LinkEvent::Frame(v) => {
                 let context = self.player.context.as_ref().map(|c| c.uri.clone());
@@ -203,6 +258,22 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Fetch what the visuals need when they cannot listen to the music itself.
+    fn analyse(&mut self) {
+        let Some(uri) = self.player.track.as_ref().map(|t| t.uri.clone()) else { return };
+        if !spectrum::wanted() || self.analysed.as_ref() == Some(&uri) {
+            return;
+        }
+        self.analysed = Some(uri.clone());
+        let session = self.session.clone();
+        tokio::spawn(async move {
+            match async { session.get().await?.analysis(&uri).await }.await {
+                Ok(a) => spectrum::set_analysis(uri, a),
+                Err(e) => log::warn!("{uri}: {e:#}"),
+            }
+        });
     }
 
     /// Start a context through Connect, which can begin at any track; fall back to Soloist's own
@@ -334,6 +405,9 @@ impl Engine {
                     }
                 });
             }
+            Command::Transfer(to) => self.link.command("transfer", json!({"to": to})),
+            // These arrive by themselves from a remote connection.
+            Command::LoadDevices if remote::enabled() => {}
             Command::LoadDevices => {
                 tokio::task::spawn_blocking(move || events.emit(Event::Devices(crate::os::audio_devices())));
             }
@@ -349,11 +423,26 @@ impl Engine {
                 });
             }
             Command::Login => {
-                events.toast("Continue in your browser to sign in");
+                let link = self.link.clone();
                 tokio::spawn(async move {
-                    match auth::interactive_login().await {
+                    let result = if remote::enabled() {
+                        let done = auth::pairing_login(|p| events.emit(Event::Pairing(Some(p)))).await;
+                        events.emit(Event::Pairing(None));
+                        done
+                    } else {
+                        events.toast("Continue in your browser to sign in");
+                        auth::interactive_login(|url| {
+                            if let Err(e) = webbrowser::open(&url) {
+                                log::warn!("browser: {e}");
+                                events.error("No browser could be opened");
+                            }
+                        })
+                        .await
+                    };
+                    match result {
                         Ok(()) => {
                             session.reset().await;
+                            link.command("reconnect", json!({}));
                             load_library(session, events, false);
                         }
                         Err(e) => events.error(format!("Sign-in failed: {e}")),

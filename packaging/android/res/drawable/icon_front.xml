@@ -1,0 +1,6 @@
+<!-- The mark from app/assets/icon.svg, inside the area launchers never cut off -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="512" android:viewportHeight="512">
+    <group android:pivotX="256" android:pivotY="256" android:scaleX="0.72" android:scaleY="0.72">
+        <path android:fillColor="#1A0F0C" android:fillType="evenOdd" android:pathData="M304 120A136 136 0 0 1 304 392L304 392.0L210.5 392.0A26.5 26.5 0 0 1 210.5 339.0L254.0 339.0A10.0 10.0 0 0 0 254.0 319.0L304 319.0L170.5 319.0A26.5 26.5 0 0 1 170.5 266.0L254.0 266.0A10.0 10.0 0 0 0 254.0 246.0L304 246.0L116.5 246.0A26.5 26.5 0 0 1 116.5 193.0L254.0 193.0A10.0 10.0 0 0 0 254.0 173.0L304 173.0L234.5 173.0A26.5 26.5 0 0 1 234.5 120.0L254.0 120.0ZM270 256a34 34 0 1 0 68 0a34 34 0 1 0 -68 0Z" />
+    </group>
+</vector>

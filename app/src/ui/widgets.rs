@@ -35,7 +35,23 @@ pub fn labelled(resp: Response, kind: WidgetType, label: &str) -> Response {
 /// An invisible clickable area with a pointer cursor and an accessible name.
 pub fn hit(ui: &Ui, rect: Rect, id: impl Hash, label: &str) -> Response {
     let resp = ui.interact(rect, ui.id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    keep_in_view(ui, &resp);
     labelled(resp, WidgetType::Button, label)
+}
+
+/// Scroll along when a TV remote moves on, far enough that the next thing below exists too.
+pub fn keep_in_view(ui: &Ui, resp: &Response) {
+    if !crate::os::is_tv() || !resp.has_focus() {
+        return;
+    }
+    // `gained_focus` misses changes made with the arrows.
+    let seen = Id::new("tv_seen");
+    if ui.data(|d| d.get_temp(seen)) != Some(resp.id) {
+        ui.data_mut(|d| d.insert_temp(seen, resp.id));
+        let r = resp.rect;
+        let view = Rect::from_min_max(r.min - Vec2::new(0.0, 110.0), r.max + Vec2::new(0.0, 200.0));
+        ui.scroll_to_rect(view, None);
+    }
 }
 
 pub fn glyph(p: &Painter, center: Pos2, icon: &str, size: f32, color: Color32, fill: bool) {
@@ -267,6 +283,7 @@ pub fn text_field(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, f: Field,
         .desired_width(inner.width());
     // A child, because `Ui::put` would move the parent's layout cursor.
     let mut resp = ui.new_child(egui::UiBuilder::new().max_rect(inner)).put(inner, edit);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     ui.ctx().accesskit_node_builder(id, |node| node.set_label(f.hint));
     if clear {
         let b = IconButton::new(icon::X, "Clear", t.sub).size(14.0);
@@ -412,7 +429,7 @@ pub fn message(ui: &Ui, center: Pos2, icon: &str, title: &str, detail: &str, t: 
     let p = ui.painter();
     glyph(p, center - Vec2::new(0.0, 46.0), icon, 40.0, t.faint, false);
     line(title, 18.0, Weight::Semi, t.text).center(p, center);
-    line(detail, 13.5, Weight::Regular, t.sub).max(520.0).center(p, center + Vec2::new(0.0, 26.0));
+    line(detail, 13.5, Weight::Regular, t.sub).max((ui.max_rect().width() - 32.0).min(520.0)).center(p, center + Vec2::new(0.0, 26.0));
 }
 
 /// A text link: brightens and underlines on hover. Returns the response.
@@ -420,6 +437,7 @@ pub fn link(ui: &Ui, left: Pos2, l: text::Line, id: impl Hash, hover: Color32) -
     let w = l.width(ui.painter());
     let rect = Rect::from_min_size(Pos2::new(left.x, left.y - l.size * 0.7), Vec2::new(w, l.size * 1.4));
     let resp = ui.interact(rect, ui.id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    keep_in_view(ui, &resp);
     let resp = labelled(resp, WidgetType::Link, l.text);
     let l = if resp.hovered() { text::Line { color: hover, ..l } } else { l };
     l.left(ui.painter(), left);

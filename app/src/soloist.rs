@@ -28,6 +28,10 @@ pub enum LinkEvent {
     Down,
     Frame(Value),
     Failed(String),
+    /// New state from another device, see `remote`
+    Remote(Box<crate::remote::State>),
+    /// Something the user should know about their last command
+    Notice(String),
 }
 
 enum Control {

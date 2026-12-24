@@ -10,7 +10,7 @@ use egui_phosphor::regular as icon;
 
 use super::text::{self, Weight::*, line};
 use super::widgets::{self, *};
-use super::{App, Panel};
+use super::{phone, App, Panel};
 use crate::images;
 use crate::model::{Command, Track, Visual};
 use crate::theme::{PRESETS, Theme, mix};
@@ -60,7 +60,7 @@ impl App {
 
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let mut seek = None;
-        ScrollArea::vertical().id_salt(("lyrics", &track.uri, size as i32)).auto_shrink([false, false]).drag_to_scroll(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt(("lyrics", &track.uri, size as i32)).auto_shrink([false, false]).drag_to_scroll(phone::touch()).show(ui, |ui| {
             ui.add_space(if lyrics.synced { rect.height() * 0.3 } else { 12.0 });
             for (i, (at, words)) in lyrics.lines.iter().enumerate() {
                 let on = active == Some(i);
@@ -124,7 +124,11 @@ impl App {
             accent: if normal.dark { normal.accent } else { Color32::WHITE },
             ..PRESETS.iter().copied().find(|t| t.id == "graphite").unwrap_or(PRESETS[0])
         };
-        self.now_playing_contents(ui, rect);
+        if self.phone {
+            self.now_playing_phone(ui, rect);
+        } else {
+            self.now_playing_contents(ui, rect);
+        }
         self.theme = normal;
     }
 
@@ -133,20 +137,7 @@ impl App {
         let track = self.current().cloned();
         let visual = self.settings.visual;
         let playing = self.is_playing();
-        let p = ui.painter().clone();
-        p.rect_filled(rect, 0.0, t.base);
-        let art = track.as_ref().and_then(|t| t.cover.as_deref()).and_then(images::blurred);
-        if let Some(art) = &art {
-            // Crop the square backdrop to the window's aspect ratio.
-            let (w, h) = (rect.width(), rect.height());
-            let (u, v) = if w > h { (0.5, 0.5 * h / w) } else { (0.5 * w / h, 0.5) };
-            let uv = Rect::from_min_max(Pos2::new(0.5 - u, 0.5 - v), Pos2::new(0.5 + u, 0.5 + v));
-            // Visuals need a darker room.
-            let strength = if visual == Visual::Lyrics { 150.0 } else { 78.0 };
-            let tint = Color32::from_white_alpha((strength * art.opacity(ui.ctx())) as u8);
-            p.add(RectShape::filled(rect, 0.0, tint).with_texture(art.texture.id(), uv));
-            widgets::gradient_v(&p, rect, Color32::from_black_alpha(70), Color32::from_black_alpha(170));
-        }
+        let art = self.backdrop(ui, rect, track.as_ref());
         let body = Rect::from_min_max(
             Pos2::new(rect.left(), rect.top() + 64.0),
             Pos2::new(rect.right(), rect.bottom() - 116.0),
@@ -210,6 +201,23 @@ impl App {
         }
         line(&self.player.quality_short(), 12.0, Medium, t.sub).left(&p, Pos2::new(rect.left() + 36.0, foot.y));
         ui.set_opacity(1.0);
+    }
+
+    /// The artwork, blurred and darkened, behind everything.
+    pub(super) fn backdrop(&self, ui: &Ui, rect: Rect, track: Option<&Track>) -> Option<images::Art> {
+        let p = ui.painter();
+        p.rect_filled(rect, 0.0, self.theme.base);
+        let art = track.and_then(|t| t.cover.as_deref()).and_then(images::blurred)?;
+        // Crop the square backdrop to the window's aspect ratio.
+        let (w, h) = (rect.width(), rect.height());
+        let (u, v) = if w > h { (0.5, 0.5 * h / w) } else { (0.5 * w / h, 0.5) };
+        let uv = Rect::from_min_max(Pos2::new(0.5 - u, 0.5 - v), Pos2::new(0.5 + u, 0.5 + v));
+        // Visuals need a darker room.
+        let strength = if self.settings.visual == Visual::Lyrics { 150.0 } else { 78.0 };
+        let tint = Color32::from_white_alpha((strength * art.opacity(ui.ctx())) as u8);
+        p.add(RectShape::filled(rect, 0.0, tint).with_texture(art.texture.id(), uv));
+        widgets::gradient_v(p, rect, Color32::from_black_alpha(70), Color32::from_black_alpha(170));
+        Some(art)
     }
 
     fn cover_and_lyrics(&mut self, ui: &mut Ui, body: Rect, track: &Track) {

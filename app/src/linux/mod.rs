@@ -12,6 +12,20 @@ pub mod ipc;
 pub mod media;
 pub mod tap;
 
+/// Phones and TVs, which only control other players
+pub const MOBILE: bool = false;
+/// The system draws the window buttons, on top of the app's own title bar
+pub const NATIVE_BUTTONS: bool = false;
+
+/// Space the system covers on each side: left, top, right, bottom.
+pub fn insets(_: &eframe::egui::Context) -> [f32; 4] {
+    [0.0; 4]
+}
+
+pub fn is_tv() -> bool {
+    std::env::var_os("SPOTIFAST_TV").is_some()
+}
+
 pub const SOLOIST: &str = "soloist";
 
 /// Runs before anything else, while the process has a single thread.
@@ -22,8 +36,8 @@ pub fn prepare(_cli: bool) {
     unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
 }
 
-pub fn log_target() -> env_logger::Target {
-    env_logger::Target::Stderr
+pub fn init_log(mut log: env_logger::Builder) {
+    log.init();
 }
 
 pub fn window_created(_: &eframe::CreationContext<'_>) {}

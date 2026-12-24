@@ -9,7 +9,7 @@ use egui_phosphor::regular as icon;
 
 use super::text::{self, Weight::*, line};
 use super::widgets::{self, *};
-use super::{App, Menu, MenuTarget, Panel, TOP_BAR, View};
+use super::{phone, App, Menu, MenuTarget, Panel, TOP_BAR, View};
 use crate::model::{Card, Command, Kind, Repeat, Status, Track};
 use crate::theme::mix;
 
@@ -70,7 +70,7 @@ impl App {
 
         // Window controls and settings, from the right edge
         let mut right = rect.right() - 24.0;
-        if !self.settings.system_titlebar {
+        if !self.settings.system_titlebar && !crate::remote::enabled() && !crate::os::NATIVE_BUTTONS {
             let button = |ui: &Ui, x: f32, icon, label| {
                 IconButton::new(icon, label, t.sub).size(16.0).show(ui, Pos2::new(x, y), label, &t).clicked()
             };
@@ -116,8 +116,8 @@ impl App {
         let mut value = std::mem::take(&mut self.search.text);
         let resp = text_field(ui, field, search_id(), &mut value, f, &t);
         self.search.text = value;
-        if self.search.text.is_empty() {
-            hint(&ctx, Pos2::new(field.right() - 12.0, y), "Ctrl K", self, ui);
+        if self.search.text.is_empty() && !crate::remote::enabled() {
+            hint(&ctx, Pos2::new(field.right() - 12.0, y), &super::keys("Ctrl K"), self, ui);
         }
         if resp.changed() {
             self.search.edited = Some(Instant::now());
@@ -137,14 +137,15 @@ impl App {
         let t = self.theme;
         let p = ui.painter().clone();
 
-        // Brand
-        let mark = Rect::from_center_size(
-            Pos2::new(if compact { rect.center().x } else { rect.left() + 33.0 }, rect.top() + TOP_BAR * 0.5),
-            Vec2::splat(32.0),
-        );
+        // Brand, leaving room for buttons drawn by the system
+        let native = crate::os::NATIVE_BUTTONS;
+        let x = if compact { rect.center().x } else { rect.left() + if native { 100.0 } else { 33.0 } };
+        let mark = Rect::from_center_size(Pos2::new(x, rect.top() + TOP_BAR * 0.5), Vec2::splat(32.0));
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        p.image(self.logo[0].id(), mark, uv, t.accent);
-        p.image(self.logo[1].id(), mark, uv, t.on_accent);
+        if !(native && compact) {
+            p.image(self.logo[0].id(), mark, uv, t.accent);
+            p.image(self.logo[1].id(), mark, uv, t.on_accent);
+        }
         if !compact {
             line("Spotifast", 17.0, Display, t.text).left(&p, Pos2::new(mark.right() + 11.0, mark.center().y));
         }
@@ -175,18 +176,26 @@ impl App {
         }
         y += 14.0;
 
-        // Library heading, tabs and filter
+        self.library_section(ui, rect, y, compact);
+    }
+
+    /// The library: heading, tabs, filter and list, from `y` down.
+    pub(super) fn library_section(&mut self, ui: &mut Ui, rect: Rect, mut y: f32, compact: bool) {
+        let t = self.theme;
+        let p = ui.painter().clone();
         if compact {
             p.hline(rect.left() + 20.0..=rect.right() - 20.0, y - 6.0, Stroke::new(1.0_f32, t.line));
         } else {
             let cy = y + 10.0;
-            line("Your Library", 13.0, Semi, t.sub).left(&p, Pos2::new(rect.left() + 20.0, cy));
-            let b = IconButton::new(icon::SIDEBAR_SIMPLE, "Collapse sidebar", t.faint).size(16.0);
-            if b.show(ui, Pos2::new(rect.right() - 25.0, cy), "collapse", &t).clicked() {
-                self.settings.compact_sidebar = true;
-                self.settings_changed();
+            if !self.phone {
+                line("Your Library", 13.0, Semi, t.sub).left(&p, Pos2::new(rect.left() + 20.0, cy));
+                let b = IconButton::new(icon::SIDEBAR_SIMPLE, "Collapse sidebar", t.faint).size(16.0);
+                if b.show(ui, Pos2::new(rect.right() - 25.0, cy), "collapse", &t).clicked() {
+                    self.settings.compact_sidebar = true;
+                    self.settings_changed();
+                }
+                y += 30.0;
             }
-            y += 30.0;
             let labels = ["Playlists", "Albums", "Artists"];
             if let Some(i) = chips(ui, Pos2::new(rect.left() + 16.0, y + 15.0), &labels, self.library_tab, &t) {
                 self.library_tab = i;
@@ -235,7 +244,7 @@ impl App {
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("library").max_rect(area));
         ui.set_clip_rect(area);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ScrollArea::vertical().id_salt(("library", tab)).auto_shrink([false, false]).drag_to_scroll(false).show_rows(
+        ScrollArea::vertical().id_salt(("library", tab)).auto_shrink([false, false]).drag_to_scroll(phone::touch()).show_rows(
             &mut ui,
             row_h,
             cards.len(),
@@ -334,7 +343,7 @@ impl App {
             let x = art.right() + 13.0;
             let (a, b) = match (self.player.connected, self.engine_error.is_some()) {
                 (_, true) => ("Audio engine stopped", "Open Home for details"),
-                (false, _) => ("Starting the audio engine…", "This takes a moment"),
+                (false, _) if !crate::remote::enabled() => ("Starting the audio engine…", "This takes a moment"),
                 _ => ("Nothing playing", "Pick a song to start"),
             };
             line(a, 14.0, Semi, t.text).max(side - 90.0).left(&p, Pos2::new(x, y - 10.0));
@@ -359,6 +368,12 @@ impl App {
                 self.toggle_panel(panel);
             }
             x -= 36.0;
+        }
+        if crate::remote::enabled() {
+            let b = IconButton::new(icon::DEVICES, "Choose a device", t.sub).size(19.0);
+            if b.show(ui, Pos2::new(x - 14.0, y), "devices", &t).clicked() {
+                self.open_device_menu(Pos2::new(x - 120.0, y - 24.0));
+            }
         }
         if self.settings.show_quality && rect.width() > 1150.0 && self.current().is_some() {
             self.quality_pill(ui, Pos2::new(x - 6.0, y));
@@ -411,29 +426,35 @@ impl App {
 
     /// Transport buttons above a seek bar.
     pub(super) fn transport(&mut self, ui: &Ui, center: Pos2, width: f32) {
+        self.transport_buttons(ui, center - Vec2::new(0.0, 13.0), 1.0);
+        let half = width * 0.5 - 46.0;
+        let y = center.y + 23.0;
+        self.seek_bar(ui, Rect::from_min_max(Pos2::new(center.x - half, y - 9.0), Pos2::new(center.x + half, y + 9.0)), false);
+    }
+
+    pub(super) fn transport_buttons(&mut self, ui: &Ui, center: Pos2, scale: f32) {
         let t = self.theme;
         let has = self.current().is_some();
-        let y = center.y - 13.0;
-        let at = |dx: f32| Pos2::new(center.x + dx, y);
+        let at = |dx: f32| Pos2::new(center.x + dx * scale, center.y);
 
-        let b = IconButton::new(icon::SHUFFLE, "Shuffle", t.sub).size(18.0).enabled(has);
+        let b = IconButton::new(icon::SHUFFLE, "Shuffle", t.sub).size(18.0 * scale).enabled(has);
         let b = if self.player.shuffle { IconButton { color: t.accent, ..b } } else { b };
         if b.show(ui, at(-100.0), "shuffle", &t).clicked() {
             self.toggle_shuffle();
         }
-        let mut b = IconButton::new(icon::SKIP_BACK, "Previous", t.text).size(20.0).enabled(has);
+        let mut b = IconButton::new(icon::SKIP_BACK, "Previous", t.text).size(20.0 * scale).enabled(has);
         b.fill = true;
         if b.show(ui, at(-54.0), "prev", &t).clicked() {
             self.send(Command::Prev);
         }
         if self.pending.is_some() || self.player.status == Status::Buffering {
-            spinner(ui.painter(), at(0.0), 22.5, t.text);
+            spinner(ui.painter(), at(0.0), 22.5 * scale, t.text);
         }
         let colors = if has { (t.text, t.base) } else { (t.hover, t.faint) };
-        if play_button(ui, at(0.0), 38.0, self.is_playing(), "play", colors).clicked() && has {
+        if play_button(ui, at(0.0), 38.0 * scale, self.is_playing(), "play", colors).clicked() && has {
             self.send(Command::TogglePlay);
         }
-        let mut b = IconButton::new(icon::SKIP_FORWARD, "Next", t.text).size(20.0).enabled(has);
+        let mut b = IconButton::new(icon::SKIP_FORWARD, "Next", t.text).size(20.0 * scale).enabled(has);
         b.fill = true;
         if b.show(ui, at(54.0), "next", &t).clicked() {
             self.send(Command::Next);
@@ -444,17 +465,18 @@ impl App {
             Repeat::Track => (icon::REPEAT_ONCE, "Repeat one"),
         };
         let color = if self.player.repeat == Repeat::Off { t.sub } else { t.accent };
-        if IconButton::new(ic, label, color).size(18.0).enabled(has).show(ui, at(100.0), "repeat", &t).clicked() {
+        if IconButton::new(ic, label, color).size(18.0 * scale).enabled(has).show(ui, at(100.0), "repeat", &t).clicked() {
             self.cycle_repeat();
         }
 
-        // Seek bar
+    }
+
+    /// Seek bar with the times beside it, or `below` it.
+    pub(super) fn seek_bar(&mut self, ui: &Ui, bar: Rect, below: bool) {
+        let t = self.theme;
+        let has = self.current().is_some();
         let dur = self.current().map(|t| t.duration_ms).unwrap_or(0);
-        let y = center.y + 23.0;
-        let bar = Rect::from_min_max(
-            Pos2::new(center.x - width * 0.5 + 46.0, y - 9.0),
-            Pos2::new(center.x + width * 0.5 - 46.0, y + 9.0),
-        );
+        let y = bar.center().y;
         let pos = self.position_ms();
         let out = slider(ui, bar, "seek", if dur > 0 { pos as f32 / dur as f32 } else { 0.0 }, "Position", &t);
         let mut shown = pos;
@@ -467,6 +489,11 @@ impl App {
         }
         let p = ui.painter();
         let c = if has { t.sub } else { t.faint };
+        if below {
+            line(&text::time(shown), 12.0, Num, c).left(p, Pos2::new(bar.left(), y + 20.0));
+            line(&text::time(dur), 12.0, Num, c).right(p, Pos2::new(bar.right(), y + 20.0));
+            return;
+        }
         line(&text::time(shown), 11.5, Num, c).right(p, Pos2::new(bar.left() - 10.0, y));
         line(&text::time(dur), 11.5, Num, c).left(p, Pos2::new(bar.right() + 10.0, y));
     }
@@ -538,7 +565,7 @@ impl App {
         let t = self.theme;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let queue = self.queue.clone();
-        ScrollArea::vertical().id_salt("queue").auto_shrink([false, false]).drag_to_scroll(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("queue").auto_shrink([false, false]).drag_to_scroll(phone::touch()).show(ui, |ui| {
             let heading = |ui: &mut Ui, label: &str| {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
                 line(label, 13.0, Semi, t.text)
@@ -641,6 +668,18 @@ impl App {
             })
         };
         match &menu.target {
+            MenuTarget::Devices => {
+                for d in &self.devices {
+                    let id = d.id.clone();
+                    item(icon::SPEAKER_HIGH, &d.name, Box::new(move |a| a.send(Command::Transfer(id))));
+                }
+                if self.devices.is_empty() {
+                    let ctx = ctx.clone();
+                    item(icon::ARROW_SQUARE_OUT, "Open the Spotify app", Box::new(move |_| {
+                        ctx.open_url(egui::OpenUrl::new_tab("https://open.spotify.com"));
+                    }));
+                }
+            }
             MenuTarget::Track { track, context } => {
                 let tr = track.clone();
                 let cx = context.clone();
@@ -737,6 +776,10 @@ impl App {
         }
     }
 
+    pub(super) fn open_device_menu(&mut self, pos: Pos2) {
+        self.menu = Some(Menu { pos, target: MenuTarget::Devices, opened: Instant::now() });
+    }
+
     pub(super) fn show_toasts(&mut self, ctx: &egui::Context) {
         const LIFE: f32 = 3.6;
         self.toasts.retain(|t| t.at.elapsed().as_secs_f32() < if t.error { LIFE * 1.8 } else { LIFE });
@@ -746,7 +789,7 @@ impl App {
         let t = self.theme;
         let screen = ctx.screen_rect();
         let p = ctx.layer_painter(egui::LayerId::new(Order::Tooltip, Id::new("toasts")));
-        let mut y = screen.bottom() - 116.0;
+        let mut y = screen.bottom() - if self.phone { 170.0 } else { 116.0 };
         for toast in self.toasts.iter().rev() {
             let age = toast.at.elapsed().as_secs_f32();
             let life = if toast.error { LIFE * 1.8 } else { LIFE };
@@ -754,7 +797,7 @@ impl App {
             if a < 1.0 {
                 ctx.request_repaint();
             }
-            let l = line(&toast.text, 13.0, Medium, fade(t.base, a)).max(560.0);
+            let l = line(&toast.text, 13.0, Medium, fade(t.base, a)).max((screen.width() - 90.0).min(560.0));
             let w = l.width(&p) + 54.0;
             let r = Rect::from_center_size(Pos2::new(screen.center().x, y + (1.0 - a) * 8.0), Vec2::new(w, 40.0));
             widgets::shadow(&p, r, 20.0, 18, (90.0 * a) as u8);

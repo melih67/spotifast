@@ -11,6 +11,8 @@ use crate::spectrum::{Analyzer, HOP, RATE, Tap};
 /// Stereo 32-bit float
 const FRAME_BYTES: usize = 8;
 
+pub const AVAILABLE: bool = true;
+
 /// Feed `tap` with what process `pid` is playing until nobody is watching.
 pub async fn listen(tap: &Arc<Tap>, pid: u32) -> Result<()> {
     let tap = tap.clone();

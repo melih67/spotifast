@@ -19,6 +19,7 @@ use protobuf::Message;
 use reqwest::Method;
 use serde_json::{Value, json};
 
+use crate::analysis::Analysis;
 use crate::model::{Card, Kind, Library, Link, Lyrics, Page, Release, SearchResults, Track};
 
 /// Entities per extended-metadata request. The endpoint accepts at least 500; one request per
@@ -28,7 +29,7 @@ const MAX_RELEASES: usize = 150;
 const SEARCH_HASH: &str = "fcad5a3e0d5af727fb76966f06971c19cfa2275e6ff7671196753e008611873c";
 
 pub struct Api {
-    session: Session,
+    pub session: Session,
     http: reqwest::Client,
     pub username: String,
     names: tokio::sync::Mutex<HashMap<String, String>>,
@@ -219,7 +220,7 @@ impl Api {
     }
 
     /// Resolve tracks in order. Input is (uri, added_at).
-    async fn tracks(&self, items: Vec<(String, i64)>) -> Result<Vec<Track>> {
+    pub async fn tracks(&self, items: Vec<(String, i64)>) -> Result<Vec<Track>> {
         let items: Vec<_> = items.into_iter().filter(|(u, _)| u.starts_with("spotify:track:")).collect();
         let uris: Vec<String> = items.iter().map(|i| i.0.clone()).collect();
         let meta = self.entities::<pb::Track>(ExtensionKind::TRACK_V4, &uris).await?;
@@ -652,6 +653,13 @@ impl Api {
         }))
     }
 
+    /// Spotify's analysis of how a track sounds over time.
+    pub async fn analysis(&self, track_uri: &str) -> Result<Analysis> {
+        let id = track_uri.strip_prefix("spotify:track:").context("not a track")?;
+        let v = self.get_json(&format!("/audio-attributes/v1/audio-analysis/{id}?format=json")).await.map_err(err("no analysis"))?;
+        Analysis::parse(&v).context("no analysis")
+    }
+
     /// The radio playlist Spotify generates for a track.
     pub async fn radio(&self, track_uri: &str) -> Result<String> {
         let ep = format!("/inspiredby-mix/v2/seed_to_playlist/{track_uri}?response-format=json");
@@ -727,7 +735,7 @@ impl Api {
 
     /// Send a player command to a Connect device the way Spotify's own remotes do. Soloist's
     /// WebSocket API cannot start a context at a given track; this can.
-    async fn player_command(&self, device: &str, command: Value) -> Result<()> {
+    pub async fn player_command(&self, device: &str, command: Value) -> Result<()> {
         let ep = format!("/connect-state/v1/player/command/from/{}/to/{device}", self.session.device_id());
         let body = json!({ "command": command }).to_string();
         let mut attempt = 0;
@@ -745,7 +753,16 @@ impl Api {
     }
 
     pub async fn play(&self, device: &str, context: &str, track: Option<&str>, shuffle: Option<bool>) -> Result<()> {
+        self.play_from(device, context, track, shuffle, 0).await
+    }
+
+    pub async fn play_from(
+        &self, device: &str, context: &str, track: Option<&str>, shuffle: Option<bool>, position_ms: u64,
+    ) -> Result<()> {
         let mut options = json!({"license": "premium", "player_options_override": {}});
+        if position_ms > 0 {
+            options["seek_to"] = json!(position_ms);
+        }
         if let Some(t) = track {
             options["skip_to"] = json!({"track_uri": t});
         }

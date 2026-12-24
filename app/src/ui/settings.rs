@@ -3,7 +3,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Id, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2};
 use egui_phosphor::regular as icon;
 
-use super::App;
+use super::{App, phone};
 use super::text::{Weight::*, line};
 use super::widgets::*;
 use crate::model::Command;
@@ -80,26 +80,32 @@ impl App {
         let t = self.theme;
         let before = self.settings.clone();
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).drag_to_scroll(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).drag_to_scroll(phone::touch()).show(ui, |ui| {
             let full = ui.max_rect();
-            let width = (full.width() - 56.0).min(800.0);
+            let width = (full.width() - phone::pad() * 2.0).min(800.0);
             let g = Group { left: full.center().x - width * 0.5, width, theme: t };
             let (r, _) = ui.allocate_exact_size(Vec2::new(full.width(), 74.0), Sense::hover());
             line("Settings", 29.0, Display, t.text).left(ui.painter(), Pos2::new(g.left, r.center().y + 6.0));
 
             self.appearance(ui, &g);
-            self.playback(ui, &g);
+            let remote = crate::remote::enabled();
+            if !remote {
+                self.playback(ui, &g);
+            }
             self.account(ui, &g);
 
-            g.title(ui, "Keyboard shortcuts");
-            for (i, pair) in SHORTCUTS.chunks(2).enumerate() {
+            if !remote {
+                g.title(ui, "Keyboard shortcuts");
+            }
+            for (i, pair) in SHORTCUTS.chunks(2).enumerate().filter(|_| !remote) {
                 let r = g.space(ui, 44.0, (i == 0, i + 1 == SHORTCUTS.len() / 2));
                 for (j, (keys, what)) in pair.iter().enumerate() {
                     let left = r.left() + 18.0 + j as f32 * r.width() * 0.5;
                     let right = r.left() + (j as f32 + 1.0) * r.width() * 0.5 - 18.0;
                     let y = r.center().y;
                     line(what, 13.0, Regular, t.text).max(right - left).left(ui.painter(), Pos2::new(left, y));
-                    let l = line(keys, 11.5, Semi, t.sub);
+                    let keys = super::keys(keys);
+                    let l = line(&keys, 11.5, Semi, t.sub);
                     let w = l.width(ui.painter()) + 16.0;
                     let key = Rect::from_min_size(Pos2::new(right - w, y - 12.0), Vec2::new(w, 24.0));
                     ui.painter().rect_filled(key, rounding(6.0), t.hover);
@@ -108,8 +114,9 @@ impl App {
             }
 
             let (r, _) = ui.allocate_exact_size(Vec2::new(full.width(), 84.0), Sense::hover());
+            let player = if remote { "" } else { "Playback by Spotify Soloist, " };
             let about = format!(
-                "Spotifast {}  •  Playback by Spotify Soloist, metadata by librespot  •  Not affiliated with Spotify",
+                "Spotifast {}  •  {player}metadata by librespot  •  Not affiliated with Spotify",
                 env!("CARGO_PKG_VERSION")
             );
             line(&about, 12.0, Regular, t.faint).max(g.width).left(ui.painter(), Pos2::new(g.left, r.center().y));
@@ -122,7 +129,7 @@ impl App {
     fn appearance(&mut self, ui: &mut Ui, g: &Group) {
         let t = self.theme;
         g.title(ui, "Appearance");
-        let columns = 4;
+        let columns = if self.phone { 2 } else { 4 };
         let (gap, h) = (10.0, 104.0);
         let w = (g.width - 36.0 - gap * (columns - 1) as f32) / columns as f32;
         let rows = PRESETS.len().div_ceil(columns) as f32;
@@ -141,14 +148,15 @@ impl App {
             self.settings.adaptive_accent = !self.settings.adaptive_accent;
         }
         if !self.settings.adaptive_accent {
-            let at = g.row(ui, "Accent colour", "Pick one, or type any hex value", 380.0, (false, false));
+            let (label, detail) = if self.phone { ("", "") } else { ("Accent colour", "Pick one, or type any hex value") };
+            let at = g.row(ui, label, detail, 380.0, (false, false));
             self.accent_picker(ui, at);
         }
 
-        let at = g.row(ui, "Interface size", "", 260.0, (false, false));
+        let at = g.row(ui, "Interface size", "", if self.phone { 190.0 } else { 260.0 }, (false, false));
         let label = format!("{:.0}%", self.settings.ui_scale * 100.0);
         line(&label, 13.0, Num, t.sub).right(ui.painter(), at);
-        let bar = Rect::from_min_max(at - Vec2::new(234.0, 11.0), at + Vec2::new(-54.0, 11.0));
+        let bar = Rect::from_min_max(at - Vec2::new(if self.phone { 170.0 } else { 234.0 }, 11.0), at + Vec2::new(-54.0, 11.0));
         // Applied on release: rescaling under the pointer would make the handle run away.
         let id = Id::new("ui_scale_drag");
         let held: Option<f32> = ui.data(|d| d.get_temp(id));
@@ -166,12 +174,19 @@ impl App {
             let at = g.row(ui, label, detail, 60.0, (false, last));
             if toggle(ui, at, value, label, &t) { !value } else { value }
         };
+        let remote = crate::remote::enabled();
         self.settings.compact_rows =
-            flag(ui, "Compact track lists", "Fit more songs on screen", self.settings.compact_rows, false);
+            flag(ui, "Compact track lists", "Fit more songs on screen", self.settings.compact_rows, remote);
+        if remote {
+            return;
+        }
         self.settings.compact_sidebar =
             flag(ui, "Compact sidebar", "Show artwork only", self.settings.compact_sidebar, false);
         self.settings.show_quality =
-            flag(ui, "Show audio quality", "Display the stream quality in the player bar", self.settings.show_quality, false);
+            flag(ui, "Show audio quality", "Display the stream quality in the player bar", self.settings.show_quality, crate::os::NATIVE_BUTTONS);
+        if crate::os::NATIVE_BUTTONS {
+            return;
+        }
         let system = flag(ui, "System title bar", "Use your desktop's window decorations", self.settings.system_titlebar, true);
         if system != self.settings.system_titlebar {
             self.settings.system_titlebar = system;

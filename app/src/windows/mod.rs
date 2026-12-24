@@ -26,6 +26,20 @@ pub mod ipc;
 pub mod media;
 pub mod tap;
 
+/// Phones and TVs, which only control other players
+pub const MOBILE: bool = false;
+/// The system draws the window buttons, on top of the app's own title bar
+pub const NATIVE_BUTTONS: bool = false;
+
+/// Space the system covers on each side: left, top, right, bottom.
+pub fn insets(_: &eframe::egui::Context) -> [f32; 4] {
+    [0.0; 4]
+}
+
+pub fn is_tv() -> bool {
+    false
+}
+
 pub const SOLOIST: &str = "soloist.exe";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
@@ -44,12 +58,12 @@ pub fn prepare(cli: bool) {
 }
 
 /// There is no console to log to, so keep a file.
-pub fn log_target() -> env_logger::Target {
+pub fn init_log(mut log: env_logger::Builder) {
     let _ = std::fs::create_dir_all(store::cache_dir());
-    match std::fs::File::create(store::cache_dir().join("spotifast.log")) {
-        Ok(f) => env_logger::Target::Pipe(Box::new(f)),
-        Err(_) => env_logger::Target::Stderr,
+    if let Ok(f) = std::fs::File::create(store::cache_dir().join("spotifast.log")) {
+        log.target(env_logger::Target::Pipe(Box::new(f)));
     }
+    log.init();
 }
 
 pub fn window_created(cc: &eframe::CreationContext<'_>) {

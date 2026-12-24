@@ -4,8 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-librespot-core = { version = "0.8", default-features = false, features = ["native-tls"] }
-librespot-oauth = { version = "0.8", default-features = false, features = ["native-tls"] }
 librespot-protocol = { version = "0.8", default-features = false }
 protobuf = "3"
 http = "1"
@@ -17,18 +15,49 @@ serde_json = "1"
 anyhow = "1"
 dirs = "6"
 log = "0.4"
+base64 = "0.22"
+rand = "0.9"
+sha2 = "0.10"
+webbrowser = "1"
+qrcode = { version = "0.14", default-features = false }
 env_logger = "0.11"
-reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
-eframe = "0.31"
 egui-phosphor = { version = "0.9", default-features = false, features = ["regular", "fill"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 ttf-parser = "0.25"
 urlencoding = "2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
+# Phones have no TLS library of their own to rely on; computers do.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+librespot-core = { version = "0.8", default-features = false, features = ["native-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+eframe = "0.31"
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "android-native-activity"] }
+android_logger = { version = "0.15", default-features = false }
+ndk-sys = "0.6"
+winit = { version = "0.30", default-features = false }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts"] }
+wgpu = { version = "24", default-features = false, features = ["metal", "wgsl"] }
+objc2 = "0.5"
+objc2-ui-kit = { version = "0.2", default-features = false, features = ["UIGeometry", "UIResponder", "UIView"] }
+raw-window-handle = "0.6"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
 mpris-server = { version = "0.11", features = ["tokio"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+souvlaki = { version = "0.9", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
