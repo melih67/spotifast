@@ -92,8 +92,8 @@ struct Engine {
     events: Events,
     player: Player,
     device: Option<String>,
-    /// Playback to pick up again once a restarted Soloist is back.
-    resume: Option<(String, Option<String>, u64)>,
+    /// Position to resume from once a restarted Soloist is back.
+    resume: Option<u64>,
 }
 
 async fn run(
@@ -156,8 +156,8 @@ impl Engine {
                 if self.device.is_none() {
                     log::warn!("Connect device id unknown; playing from a chosen track is limited");
                 }
+                // Everything else has to wait until Soloist reports that it is signed in.
                 self.link.command("get_auth_state", json!({}));
-                self.link.command("get_queue", json!({"limit": 50}));
                 self.publish();
             }
             LinkEvent::Down => {
@@ -174,21 +174,31 @@ impl Engine {
             }
             LinkEvent::Frame(v) => {
                 let context = self.player.context.as_ref().map(|c| c.uri.clone());
+                let was_logged_in = self.player.logged_in;
                 match soloist::apply(&v, &mut self.player) {
                     Update::Player => self.publish(),
                     Update::Queue(q) => self.events.emit(Event::Queue(q)),
+                    Update::Error(m) if m.contains("requires authentication") => {
+                        self.events.toast("Still connecting to Spotify, try again in a moment");
+                    }
                     Update::Error(m) => {
                         log::warn!("soloist: {m}");
                         self.events.error(format!("Playback: {m}"));
                     }
                     Update::Nothing => {}
                 }
-                if self.player.logged_in {
-                    if let Some((ctx, track, pos)) = self.resume.take() {
-                        self.play(ctx, track, None, pos);
+                // Soloist restores its last session by itself, paused.
+                if self.player.logged_in && self.player.track.is_some() {
+                    if let Some(position_ms) = self.resume.take() {
+                        self.link.command("activate", json!({}));
+                        self.link.command("play", json!({}));
+                        if self.player.position_ms.abs_diff(position_ms) > 2500 {
+                            self.link.command("seek", json!({"position_ms": position_ms}));
+                        }
                     }
                 }
-                if self.player.context.as_ref().map(|c| &c.uri) != context.as_ref() {
+                let signed_in = self.player.logged_in && !was_logged_in;
+                if signed_in || self.player.context.as_ref().map(|c| &c.uri) != context.as_ref() {
                     self.link.command("get_queue", json!({"limit": 50}));
                 }
             }
@@ -197,7 +207,7 @@ impl Engine {
 
     /// Start a context through Connect, which can begin at any track; fall back to Soloist's own
     /// `play`, which cannot.
-    fn play(&self, context: String, track: Option<String>, shuffle: Option<bool>, position_ms: u64) {
+    fn play(&self, context: String, track: Option<String>, shuffle: Option<bool>) {
         let (session, link, device) = (self.session.clone(), self.link.clone(), self.device.clone());
         let events = self.events.clone();
         if !self.player.is_active {
@@ -218,18 +228,14 @@ impl Engine {
                 }
                 link.command("play", json!({"uri": track.unwrap_or(context)}));
             }
-            if position_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(900)).await;
-                link.command("seek", json!({"position_ms": position_ms}));
-            }
         });
     }
 
     fn on_command(&mut self, cmd: Command) {
         let (session, events) = (self.session.clone(), self.events.clone());
         match cmd {
-            Command::Play { context, track } => self.play(context, track, None, 0),
-            Command::PlayShuffled(context) => self.play(context, None, Some(true), 0),
+            Command::Play { context, track } => self.play(context, track, None),
+            Command::PlayShuffled(context) => self.play(context, None, Some(true)),
             Command::TogglePlay if self.player.is_playing() => self.link.command("pause", json!({})),
             Command::TogglePlay | Command::Resume => {
                 if !self.player.is_active {
@@ -355,12 +361,8 @@ impl Engine {
                 });
             }
             Command::RestartEngine(settings) => {
-                if self.player.is_playing() {
-                    if let Some(ctx) = &self.player.context {
-                        let track = self.player.track.as_ref().map(|t| t.uri.clone());
-                        self.resume = Some((ctx.uri.clone(), track, self.player.live_position_ms()));
-                    }
-                }
+                self.resume = self.player.is_playing().then(|| self.player.live_position_ms());
+                self.player.track = None;
                 self.settings = Settings { volume: self.player.volume, ..*settings };
                 self.link.restart(self.settings.clone());
                 events.toast("Restarting the audio engine…");

@@ -730,12 +730,18 @@ impl Api {
     async fn player_command(&self, device: &str, command: Value) -> Result<()> {
         let ep = format!("/connect-state/v1/player/command/from/{}/to/{device}", self.session.device_id());
         let body = json!({ "command": command }).to_string();
-        self.session
-            .spclient()
-            .request_as_json(&Method::POST, &ep, None, Some(&body))
-            .await
-            .map_err(err("playback command rejected"))?;
-        Ok(())
+        let mut attempt = 0;
+        loop {
+            let sent = self.session.spclient().request_as_json(&Method::POST, &ep, None, Some(&body)).await;
+            match sent {
+                Ok(_) => return Ok(()),
+                // A player that started moments ago is not reachable until Spotify has registered it.
+                Err(e) if attempt < 3 => log::debug!("player command: {e}, retrying"),
+                Err(e) => return Err(err("playback command rejected")(e)),
+            }
+            attempt += 1;
+            tokio::time::sleep(Duration::from_millis(500 * attempt)).await;
+        }
     }
 
     pub async fn play(&self, device: &str, context: &str, track: Option<&str>, shuffle: Option<bool>) -> Result<()> {

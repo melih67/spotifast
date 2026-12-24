@@ -3690,7 +3690,7 @@ dependencies = [
 
 [[package]]
 name = "probe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "dirs",
@@ -4487,7 +4487,7 @@ dependencies = [
 
 [[package]]
 name = "spotifast"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",

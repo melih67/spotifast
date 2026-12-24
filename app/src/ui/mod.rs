@@ -360,6 +360,7 @@ impl App {
 
     /// Request whatever the current view needs.
     fn entered(&mut self) {
+        self.list.selected = None;
         match &self.view {
             View::Page(uri) => {
                 if self.list.uri != *uri {
@@ -501,6 +502,7 @@ impl App {
         }
         if q != self.search.submitted {
             self.search.submitted = q.clone();
+            self.list.selected = None;
             self.search.loading = true;
             self.send(Command::Search(q));
         }
@@ -717,6 +719,9 @@ impl App {
             widgets::round_corners(ui.painter(), content, RADIUS, t.base);
         });
         if let Some(rect) = panel {
+            if rect.left() < content.right() {
+                widgets::shadow(ui.painter(), rect, RADIUS, 40, 110);
+            }
             region(ui, "panel", rect, &mut |a, ui| {
                 // Swallow clicks so they do not reach content underneath.
                 ui.interact(rect, ui.id().with("bg"), egui::Sense::click_and_drag());

@@ -3,12 +3,12 @@
 use std::f32::consts::{PI, TAU};
 use std::time::Instant;
 
-use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2, ecolor::Hsva};
+use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Ui, Vec2};
 
 use super::widgets::rounding;
 use crate::images;
 use crate::spectrum::{self, BANDS, Frame};
-use crate::theme::mix;
+use crate::theme::{mix, vivid};
 
 struct Spark {
     pos: Vec2,
@@ -50,17 +50,6 @@ fn glow(c: Color32, strength: f32) -> Color32 {
     let k = strength.clamp(0.0, 1.0);
     let f = |v: u8| (v as f32 * k) as u8;
     Color32::from_rgba_premultiplied(f(c.r()), f(c.g()), f(c.b()), 0)
-}
-
-/// Artwork colours raised to full brightness for use as light.
-fn vivid(c: Color32) -> Color32 {
-    let mut h = Hsva::from(c);
-    h.v = 1.0;
-    // Muted covers still have a character; exaggerate it, but leave true greys alone.
-    if h.s > 0.12 {
-        h.s = h.s.powf(0.4).clamp(0.72, 0.94);
-    }
-    h.into()
 }
 
 /// Band level at a fractional position 0..1.
@@ -139,7 +128,9 @@ impl Visuals {
             let from = center + dir * inner;
             let to = center + dir * (inner + radius * (0.025 + 0.62 * level));
             let c = mix(a, b, k / BANDS as f32);
-            p.line_segment([from, to], Stroke::new(width * 3.2, glow(c, 0.05 + 0.13 * level)));
+            for (spread, strength) in [(2.0, 0.09), (3.2, 0.05), (4.6, 0.03)] {
+                p.line_segment([from, to], Stroke::new(width * spread, glow(c, strength * (0.3 + level))));
+            }
             let solid = mix(c, Color32::WHITE, 0.12 * level);
             p.line_segment([from, to], Stroke::new(width, solid));
             p.circle_filled(from, width * 0.5, solid);
@@ -170,7 +161,7 @@ impl Visuals {
             p.add(Shape::mesh(m));
         }
         // The ring also hides the hard edge of the mesh.
-        p.circle_stroke(center, r, Stroke::new(2.5_f32, mix(a, Color32::WHITE, 0.3 + 0.5 * f.beat)));
+        p.circle_stroke(center, r, Stroke::new(4.0_f32, mix(a, Color32::WHITE, 0.3 + 0.5 * f.beat)));
     }
 
     /// Mirrored spectrum rising from a baseline, with peak markers and a reflection.

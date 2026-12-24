@@ -103,13 +103,24 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgba_premultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
 }
 
+/// An artwork colour at full strength, for accents and light.
+pub fn vivid(c: Color32) -> Color32 {
+    let mut h = Hsva::from(c);
+    h.v = 1.0;
+    // Muted covers still have a character; exaggerate it, but leave true greys alone.
+    if h.s > 0.12 {
+        h.s = h.s.powf(0.4).clamp(0.72, 0.94);
+    }
+    h.into()
+}
+
 impl Theme {
     /// The user's preset with their accent, or one taken from artwork, applied.
     pub fn resolve(settings: &Settings, artwork: Option<Color32>) -> Self {
         let mut t = PRESETS.iter().copied().find(|t| t.id == settings.theme).unwrap_or(PRESETS[0]);
         let custom = settings.custom_accent.as_deref().and_then(parse_hex);
         match artwork.filter(|_| settings.adaptive_accent) {
-            Some(c) => t.set_accent(t.legible(c)),
+            Some(c) => t.set_accent(t.legible(vivid(c))),
             None => {
                 if let Some(c) = custom {
                     t.set_accent(c);

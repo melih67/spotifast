@@ -265,7 +265,7 @@ fn palette(img: &image::RgbImage) -> (Color32, Color32) {
     let n = (small.width() * small.height()).max(1) as f32;
     let color = |c: [f32; 3]| Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8);
     let best = (0..BINS).max_by(|a, b| bins[*a].0.total_cmp(&bins[*b].0)).unwrap();
-    if bins[best].0 / n <= 0.012 {
+    if bins[best].0 / n <= 0.004 {
         let grey = color(avg.map(|v| v / n));
         return (grey, grey);
     }

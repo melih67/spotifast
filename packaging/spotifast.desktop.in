@@ -1,0 +1,25 @@
+[Desktop Entry]
+Type=Application
+Name=Spotifast
+GenericName=Music Player
+Comment=A fast, native Spotify client
+Exec=@EXEC@
+Icon=spotifast
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=spotify;music;songs;playlist;
+StartupWMClass=spotifast
+StartupNotify=true
+Actions=PlayPause;Next;Previous;
+
+[Desktop Action PlayPause]
+Name=Play or Pause
+Exec=@EXEC@ play-pause
+
+[Desktop Action Next]
+Name=Next Song
+Exec=@EXEC@ next
+
+[Desktop Action Previous]
+Name=Previous Song
+Exec=@EXEC@ previous
