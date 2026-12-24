@@ -22,8 +22,9 @@ control for the music playing on your other devices.
 - **Now Playing** with time-synced lyrics (click a line to jump to it) and three visuals that react
   to the music: Halo, Spectrum and Aurora, coloured from the album art
 - **Eight themes**, any accent colour, or an accent that follows the album art
-- **Phones and TVs** get their own layout, a device picker, and sign-in with a code; TVs work with the
-  arrow keys of the remote
+- **Phones** get their own layout, a device picker, and sign-in with a code
+- **TVs** have an interface made for the sofa: rows of big covers, a full-screen player with lyrics and
+  visuals, all steered with the arrows and OK on the remote
 - **Desktop integration**: media keys and system media controls, a single instance, and command-line control
 
 ## Install
