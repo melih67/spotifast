@@ -66,9 +66,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-       with:
-         cache-on-failure: true
         with:
+          cache-on-failure: true
           key: ${{ matrix.os }}
       - run: packaging/linux/build.sh dist
       - name: Install and start it
@@ -202,9 +201,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-       with:
-         cache-on-failure: true
         with:
+          cache-on-failure: true
           key: ${{ matrix.name }}
       - run: rustup target add ${{ matrix.rust }}
       - run: ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME packaging/android/build.sh test.apk ${{ matrix.arch }}
