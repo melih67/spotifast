@@ -3,7 +3,7 @@
 //! Soloist is Spotify's official headless player. It is driven through a local WebSocket whose
 //! address it writes to its data directory.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command as Proc, Stdio};
 use std::time::Duration;
 
@@ -14,9 +14,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
-use crate::model::{AudioDevice, Link, Player, QueueEntry, Repeat, Settings, Status, Track};
+use crate::model::{Link, Player, QueueEntry, Repeat, Settings, Status, Track};
+use crate::os;
 
-const INTEGRATOR: &str = "spotifast";
+pub const INTEGRATOR: &str = "spotifast";
 /// Soloist builds stop working this many days after their build date.
 const BUILD_LIFETIME_DAYS: i64 = 90;
 
@@ -141,57 +142,70 @@ async fn run(
 
 // ───────────── process ─────────────
 
+/// Where the user is asked to put Soloist.
+pub fn install_dir() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")).join("spotifast").join("bin")
+}
+
 pub fn binary() -> Option<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
     candidates.extend(std::env::var_os("SPOTIFAST_SOLOIST_BIN").map(PathBuf::from));
-    candidates.extend(dirs::data_local_dir().map(|d| d.join("spotifast/bin/soloist")));
-    candidates.extend(dirs::home_dir().map(|h| h.join(".local/bin/soloist")));
-    candidates.push("/usr/local/bin/soloist".into());
+    candidates.extend(std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join(os::SOLOIST))));
+    candidates.push(install_dir().join(os::SOLOIST));
+    // The archive unpacked there with a folder around it
+    let folders = std::fs::read_dir(install_dir()).into_iter().flatten().flatten();
+    candidates.extend(folders.map(|e| e.path().join(os::SOLOIST)));
+    if cfg!(unix) {
+        candidates.extend(dirs::home_dir().map(|h| h.join(".local/bin/soloist")));
+        candidates.push("/usr/local/bin/soloist".into());
+    }
     candidates.into_iter().find(|p| p.is_file())
 }
 
-fn data_dir() -> Option<PathBuf> {
-    match std::env::var("STATE_DIRECTORY") {
-        Ok(d) if !d.is_empty() => d.split(':').next().map(PathBuf::from),
-        _ => dirs::data_local_dir().map(|d| d.join("soloist")),
+/// What the user still has to do before Soloist can start.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Setup {
+    Install,
+    ApiKey,
+    Done,
+}
+
+pub fn setup() -> Setup {
+    if binary().is_none() {
+        Setup::Install
+    } else if !data_dir().is_some_and(|d| d.join("credentials").join("api_key").exists()) {
+        Setup::ApiKey
+    } else {
+        Setup::Done
     }
 }
 
-/// PID of the running daemon, verified so a recycled PID is never mistaken for it.
-/// Process id of the running daemon.
-pub fn pid() -> Option<i32> {
-    let pid: i32 = std::fs::read_to_string(data_dir()?.join("soloist.pid")).ok()?.trim().parse().ok()?;
-    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-    exe.file_name()?.to_str()?.starts_with("soloist").then_some(pid)
+fn data_dir() -> Option<PathBuf> {
+    os::soloist_data_dir()
 }
 
-/// Whether the running daemon was started by Spotifast (this run or an earlier one).
+/// Process id of the running daemon, verified so a recycled one is never mistaken for it.
+pub fn pid() -> Option<u32> {
+    let pid = std::fs::read_to_string(data_dir()?.join("soloist.pid")).ok()?.trim().parse().ok()?;
+    os::process_name(pid)?.starts_with("soloist").then_some(pid)
+}
+
 fn is_ours() -> bool {
-    pid()
-        .and_then(|p| std::fs::read(format!("/proc/{p}/cmdline")).ok())
-        .is_some_and(|c| c.split(|b| *b == 0).any(|a| a == INTEGRATOR.as_bytes()))
+    pid().is_some_and(os::started_by_us)
 }
 
 /// Ask Soloist to exit and wait for it, so its session state is flushed.
 async fn terminate() {
     let Some(pid) = pid() else { return };
-    // SAFETY: plain signal to a process verified above to be Soloist.
-    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let _interrupt = os::interrupt(pid);
     for _ in 0..50 {
-        // Reaps it when it is our child; harmless (ECHILD) when it is not.
-        // SAFETY: a null status pointer is allowed.
-        unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
-        if !Path::new(&format!("/proc/{pid}")).exists() {
+        if os::has_exited(pid) {
             return;
         }
         tokio::time::sleep(Duration::from_millis(60)).await;
     }
     log::warn!("Soloist did not exit in time, killing it");
-    // SAFETY: as above.
-    unsafe {
-        libc::kill(pid, libc::SIGKILL);
-        libc::waitpid(pid, std::ptr::null_mut(), 0);
-    }
+    os::kill(pid);
 }
 
 async fn try_connect() -> Option<Ws> {
@@ -221,7 +235,7 @@ async fn connect_or_spawn(settings: &Settings) -> Result<Ws> {
         bail!("Soloist is already running without its WebSocket API");
     }
     ensure_lossless_prefs();
-    let bin = binary().ok_or_else(|| anyhow!("Soloist is not installed (see README)"))?;
+    let bin = binary().ok_or_else(|| anyhow!("Soloist is not installed"))?;
     if let Some(dir) = data_dir() {
         let _ = std::fs::remove_file(dir.join("ws.port"));
         let _ = std::fs::remove_file(dir.join("ws.addr"));
@@ -229,7 +243,8 @@ async fn connect_or_spawn(settings: &Settings) -> Result<Ws> {
     let _ = std::fs::create_dir_all(crate::store::cache_dir());
     let log_file = std::fs::File::create(log_path())?;
     let mut cmd = Proc::new(&bin);
-    cmd.args(["-n", &settings.device_name, "--integrator-name", INTEGRATOR, "--ws", "127.0.0.1:0"])
+    os::background(&mut cmd)
+        .args(["-n", &settings.device_name, "--integrator-name", INTEGRATOR, "--ws", "127.0.0.1:0"])
         .args(["--initial-volume", &settings.volume.min(100).to_string()])
         .args(["--volume-normalization", &settings.normalization])
         .stdin(Stdio::null())
@@ -242,6 +257,7 @@ async fn connect_or_spawn(settings: &Settings) -> Result<Ws> {
         cmd.arg("--exclusive");
     }
     let mut child = cmd.spawn().with_context(|| format!("could not start {}", bin.display()))?;
+    os::remember_started(child.id());
     for _ in 0..100 {
         tokio::time::sleep(Duration::from_millis(100)).await;
         if let Some(ws) = try_connect().await {
@@ -261,8 +277,7 @@ async fn connect_or_spawn(settings: &Settings) -> Result<Ws> {
 /// for one we did not start too.
 fn log_line(needle: &str) -> Option<String> {
     use std::io::{BufRead, BufReader};
-    let target = std::fs::read_link(format!("/proc/{}/fd/1", pid()?)).ok()?;
-    let file = std::fs::File::open(&target).ok().filter(|f| f.metadata().is_ok_and(|m| m.is_file()))?;
+    let file = std::fs::File::open(os::daemon_log(pid()?)?).ok().filter(|f| f.metadata().is_ok_and(|m| m.is_file()))?;
     BufReader::new(file).lines().take(400).map_while(|l| l.ok()).find(|l| l.contains(needle))
 }
 
@@ -275,7 +290,7 @@ pub fn device_id() -> Option<String> {
 
 /// (version, days until the build expires)
 pub fn build_info() -> Option<(String, i64)> {
-    let out = Proc::new(binary()?).arg("--version").stdin(Stdio::null()).output().ok()?;
+    let out = os::background(Proc::new(binary()?).arg("--version")).stdin(Stdio::null()).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
     parse_build_info(&text, chrono::Utc::now().date_naive())
 }
@@ -285,20 +300,6 @@ fn parse_build_info(text: &str, today: chrono::NaiveDate) -> Option<(String, i64
     let version = words.iter().find(|w| w.split('.').count() >= 3 && w.chars().all(|c| c.is_ascii_digit() || c == '.'))?;
     let built = words.iter().find_map(|w| chrono::NaiveDate::parse_from_str(w, "%Y%m%d").ok().filter(|_| w.len() == 8))?;
     Some((version.to_string(), BUILD_LIFETIME_DAYS - (today - built).num_days()))
-}
-
-/// Output devices as (PipeWire node name, description).
-pub fn audio_devices() -> Vec<AudioDevice> {
-    let Ok(out) = Proc::new("pactl").args(["-f", "json", "list", "sinks"]).stdin(Stdio::null()).output() else {
-        return Vec::new();
-    };
-    let sinks: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
-    sinks
-        .iter()
-        .filter_map(|s| {
-            Some(AudioDevice { id: s["name"].as_str()?.into(), name: s["description"].as_str()?.into() })
-        })
-        .collect()
 }
 
 /// Select lossless streaming for a fresh install.

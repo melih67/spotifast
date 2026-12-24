@@ -3,10 +3,10 @@
 use std::time::Instant;
 
 use anyhow::{Result, anyhow};
-use librespot::core::{
+use librespot_core::{
     SpotifyId, authentication::Credentials, cache::Cache, config::SessionConfig, session::Session,
 };
-use librespot::protocol::{
+use librespot_protocol::{
     extended_metadata::{BatchedEntityRequest, EntityRequest, ExtensionQuery},
     extension_kind::ExtensionKind,
     metadata,

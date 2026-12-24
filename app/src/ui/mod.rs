@@ -26,6 +26,7 @@ use crate::model::{
     AudioDevice, Card, Command, Event, Kind, Library, Lyrics, Page, Player, QueueEntry, Repeat, SearchResults,
     Settings, Status, Track, Visual,
 };
+use crate::soloist::Setup;
 use crate::theme::Theme;
 
 pub const TOP_BAR: f32 = 60.0;
@@ -158,6 +159,8 @@ pub struct App {
 
     session_error: Option<String>,
     engine_error: Option<String>,
+    /// First-time setup of Soloist, and when it was last checked
+    setup: Option<(Setup, Instant)>,
     started: Instant,
     /// Set by views that need a steady frame rate this frame
     animate: bool,
@@ -228,6 +231,7 @@ impl App {
             toasts: Vec::new(),
             session_error: None,
             engine_error: None,
+            setup: None,
             started: Instant::now(),
             animate: false,
         }
@@ -740,6 +744,9 @@ impl App {
         let rect = ui.max_rect();
         let t = self.theme;
         if let Some(e) = self.engine_error.clone().filter(|_| self.view != View::Settings) {
+            if self.soloist_setup(ui) {
+                return;
+            }
             widgets::message(ui, rect.center(), egui_phosphor::regular::SPEAKER_SLASH, "The audio engine is not running", &e, &t);
             let at = rect.center() + Vec2::new(52.0, 76.0);
             if widgets::button(ui, at, "Try again", true, &t).clicked() {

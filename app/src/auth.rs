@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow};
-use librespot::oauth::{OAuthClientBuilder, OAuthToken};
+use librespot_oauth::{OAuthClientBuilder, OAuthToken};
 use serde::{Deserialize, Serialize};
 
 const CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
@@ -56,7 +56,6 @@ fn now_epoch() -> u64 {
 
 fn store(tok: &OAuthToken) -> Result<StoredTokens> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
 
     let remaining = tok.expires_at.saturating_duration_since(Instant::now()).as_secs();
     let stored = StoredTokens {
@@ -68,13 +67,18 @@ fn store(tok: &OAuthToken) -> Result<StoredTokens> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    // Created with mode 600 and renamed into place, so the secret is never world-readable
-    // and an interrupted write cannot lose the refresh token.
+    // Created readable by the user only (on Windows the profile folder already is) and renamed
+    // into place, so an interrupted write cannot lose the refresh token.
     let tmp = path.with_extension("json.new");
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options.open(&tmp)?;
     f.write_all(&serde_json::to_vec_pretty(&stored)?)?;
     f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, &path)?;
     Ok(stored)
 }

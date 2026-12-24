@@ -36,9 +36,9 @@ pub struct Settings {
     pub normalization: String,
     /// Spotify Connect device name
     pub device_name: String,
-    /// PipeWire node name of the output device, None = follow the system default
+    /// Output device (PipeWire node name or Windows endpoint id), None = follow the system default
     pub audio_device: Option<String>,
-    /// Ask PipeWire for exclusive access to the output device
+    /// Ask for exclusive access to the output device
     pub exclusive_audio: bool,
     /// Show the quality pill in the player bar
     pub show_quality: bool,

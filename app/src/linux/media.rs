@@ -201,12 +201,12 @@ impl PlayerInterface for Iface {
     }
 }
 
-pub struct Mpris {
+pub struct MediaControls {
     server: Server<Iface>,
     player: Arc<Mutex<Player>>,
 }
 
-impl Mpris {
+impl MediaControls {
     pub async fn new(cmd: UnboundedSender<Command>, raise: Raise) -> Option<Self> {
         let player = Arc::new(Mutex::new(Player::default()));
         let iface = Iface { player: player.clone(), cmd, raise };

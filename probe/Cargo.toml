@@ -4,7 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-librespot = { version = "0.8", default-features = false, features = ["native-tls", "pulseaudio-backend", "with-libmdns"] }
+librespot-core = { version = "0.8", default-features = false, features = ["native-tls"] }
+librespot-protocol = { version = "0.8", default-features = false }
 tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

@@ -9,6 +9,9 @@ Working. Verified in the running app: every view, playback from any song in a
 playlist, liked songs, search results, radio, queue, like and unlike, lyrics, visuals, themes,
 settings persistence, engine restart with playback resuming, cold start, single instance, MPRIS.
 
+The Windows version is built and unit-tested on Windows by GitHub Actions, and its window was checked
+under Wine. Playback, media keys and the visuals still need a check on a real Windows PC.
+
 Not done:
 
 - Creating playlists and adding songs to them
@@ -28,10 +31,10 @@ never blocks and holds no async code.
 | `soloist.rs` | Runs the Soloist daemon and talks to its WebSocket API |
 | `api.rs` | Library, search, lyrics and Connect commands through librespot's SpClient |
 | `auth.rs` | OAuth sign-in and token refresh |
-| `spectrum.rs` | Taps Soloist's output stream and analyses it for the visuals |
+| `spectrum.rs` | Analyses Soloist's output for the visuals; `os::tap` captures it |
 | `images.rs` | Artwork: download, disk cache, resize, colour extraction |
 | `store.rs` | Atomic writes and the JSON cache |
-| `mpris.rs`, `ipc.rs` | Media keys and desktop controls; messages from a second launch |
+| `linux/`, `windows/` | Everything system-specific behind one interface, included as `os`: process control, media keys, single instance, audio capture, emoji |
 | `theme.rs` | Colour tokens and presets |
 | `ui/` | `mod` (state, input, layout), `shell` (sidebar, bars, menus), `pages` (home, search), `tracks` (lists), `nowplaying`, `visuals`, `settings`, and the `text` and `widgets` they share |
 
@@ -67,6 +70,9 @@ stops with the window. Any other running Soloist is used but left running.
 **The app runs under XWayland.** `main.rs` clears `WAYLAND_DISPLAY`, because the native Wayland
 window did not show on the development machine.
 
+**Stopping Soloist on Windows** means pressing Ctrl+C in its hidden console (`windows::interrupt`),
+since Windows has no SIGTERM. Emoji are drawn with Direct2D because Segoe UI Emoji is a vector font.
+
 **Colours**: egui's `Hsva` works in linear light, so its values look much brighter than the same
 numbers in a design tool.
 
@@ -89,6 +95,21 @@ Color Emoji, other scripts from system Noto fonts loaded on first use.
 | `~/.local/share/soloist` | Soloist's data. `credentials/` is **secret** |
 
 Never print, commit or log the secret files. Do not redistribute the Soloist program.
+
+On Windows: `%APPDATA%\spotifast`, `%LOCALAPPDATA%\spotifast` (with `spotifast.log`) and
+`%LOCALAPPDATA%\soloist`.
+
+## Releasing
+
+Raise the version in `Cargo.toml`, describe the release in `packaging/windows/RELEASE.md`, then push
+a matching tag such as `v0.3.0`. `.github/workflows/release.yml` tests, builds and publishes it.
+
+To build the Windows program on Linux (needs `gcc-mingw-w64-x86-64`):
+
+```bash
+rustup target add x86_64-pc-windows-gnu
+cargo build --release -p spotifast --target x86_64-pc-windows-gnu
+```
 
 ## Developing
 

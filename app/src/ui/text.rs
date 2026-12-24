@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, ColorImage, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, TextureHandle,
+    self, Color32, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, TextureHandle,
     TextureOptions, Vec2,
     text::{LayoutJob, TextWrapping},
 };
-use ttf_parser::{GlyphId, gsub::SubstitutionSubtable};
+
+use crate::os::emoji::EmojiFont;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Weight {
@@ -48,23 +49,6 @@ pub fn icon_font(size: f32, fill: bool) -> FontId {
     FontId::new(size, FontFamily::Name(if fill { "icon-fill" } else { "icon" }.into()))
 }
 
-/// System fonts for scripts Inter lacks, loaded the first time one is needed.
-const SCRIPT_FONTS: &[&str] = &[
-    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-    "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansThai-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansGeorgian-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansArmenian-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSansMath-Regular.ttf",
-];
-
-const EMOJI_FONTS: &[&str] =
-    &["/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", "/usr/share/fonts/noto/NotoColorEmoji.ttf"];
-
 pub fn install(ctx: &egui::Context, with_scripts: bool) {
     let mut defs = FontDefinitions::default();
     let builtin = defs.families[&FontFamily::Proportional].clone();
@@ -80,10 +64,11 @@ pub fn install(ctx: &egui::Context, with_scripts: bool) {
     add("icon-fill", egui_phosphor::Variant::Fill.font_data());
     let mut fallback = Vec::new();
     if with_scripts {
-        for path in SCRIPT_FONTS {
-            if let Ok(bytes) = std::fs::read(path) {
-                add(path, FontData::from_owned(bytes));
-                fallback.push(path.to_string());
+        // System fonts for scripts Inter lacks, loaded the first time one is needed.
+        for path in crate::os::script_fonts() {
+            if let Ok(bytes) = std::fs::read(&path) {
+                add(&path, FontData::from_owned(bytes));
+                fallback.push(path);
             }
         }
     }
@@ -104,14 +89,15 @@ pub fn install(ctx: &egui::Context, with_scripts: bool) {
 
 // ───────────── emoji ─────────────
 
-struct EmojiFont {
-    face: ttf_parser::Face<'static>,
-    textures: HashMap<(u16, bool), Option<TextureHandle>>,
+/// Colour emoji drawn by the system's font, kept as textures.
+struct Emoji {
+    font: EmojiFont,
+    textures: HashMap<(String, bool), Option<TextureHandle>>,
 }
 
 #[derive(Default)]
 struct State {
-    emoji: Option<Option<EmojiFont>>,
+    emoji: Option<Option<Emoji>>,
     scripts_loaded: bool,
 }
 
@@ -119,53 +105,20 @@ thread_local! {
     static STATE: RefCell<State> = RefCell::default();
 }
 
-impl EmojiFont {
+impl Emoji {
     fn load() -> Option<Self> {
-        let bytes = EMOJI_FONTS.iter().find_map(|p| std::fs::read(p).ok())?;
-        // Lives as long as the process; ttf-parser borrows it.
-        let face = ttf_parser::Face::parse(Box::leak(bytes.into_boxed_slice()), 0).ok()?;
-        Some(Self { face, textures: HashMap::new() })
-    }
-
-    /// The glyph for a sequence, applying ligatures (flags, skin tones, ZWJ families).
-    fn glyph(&self, seq: &str) -> Option<GlyphId> {
-        let glyphs: Vec<GlyphId> =
-            seq.chars().filter(|c| *c != '\u{fe0f}').filter_map(|c| self.face.glyph_index(c)).collect();
-        let first = *glyphs.first()?;
-        if glyphs.len() == 1 {
-            return Some(first);
-        }
-        let gsub = self.face.tables().gsub?;
-        for lookup in gsub.lookups {
-            for sub in lookup.subtables.into_iter::<SubstitutionSubtable>() {
-                let SubstitutionSubtable::Ligature(l) = sub else { continue };
-                let Some(set) = l.coverage.get(first).and_then(|i| l.ligature_sets.get(i)) else { continue };
-                for lig in set {
-                    let n = lig.components.len() as usize;
-                    if n + 1 == glyphs.len() && (0..n).all(|i| lig.components.get(i as u16) == Some(glyphs[i + 1])) {
-                        return Some(lig.glyph);
-                    }
-                }
-            }
-        }
-        Some(first)
+        Some(Self { font: EmojiFont::load()?, textures: HashMap::new() })
     }
 
     fn texture(&mut self, ctx: &egui::Context, seq: &str, px: f32) -> Option<TextureHandle> {
-        let glyph = self.glyph(seq)?;
         let large = px > 40.0;
-        if let Some(t) = self.textures.get(&(glyph.0, large)) {
+        let key = (seq.to_string(), large);
+        if let Some(t) = self.textures.get(&key) {
             return t.clone();
         }
-        let texture = self.face.glyph_raster_image(glyph, 128).and_then(|r| {
-            let img = image::load_from_memory(r.data).ok()?.into_rgba8();
-            let h = if large { img.height() } else { 40 };
-            let w = img.width() * h / img.height();
-            let img = image::imageops::resize(&img, w, h, image::imageops::FilterType::Triangle);
-            let ci = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
-            Some(ctx.load_texture(format!("emoji-{}", glyph.0), ci, TextureOptions::LINEAR))
-        });
-        self.textures.insert((glyph.0, large), texture.clone());
+        let image = self.font.render(seq, if large { 128 } else { 40 });
+        let texture = image.map(|i| ctx.load_texture(format!("emoji-{seq}"), i, TextureOptions::LINEAR));
+        self.textures.insert(key, texture.clone());
         texture
     }
 }
@@ -284,7 +237,7 @@ impl Line<'_> {
             }
             let h = self.size * if self.size > 24.0 { 0.96 } else { 1.18 };
             let texture = STATE.with_borrow_mut(|st| {
-                let font = st.emoji.get_or_insert_with(EmojiFont::load).as_mut()?;
+                let font = st.emoji.get_or_insert_with(Emoji::load).as_mut()?;
                 font.texture(p.ctx(), text, h * p.ctx().pixels_per_point())
             });
             let Some(texture) = texture else {

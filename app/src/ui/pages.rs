@@ -1,14 +1,17 @@
 //! Home, search and the card grids they share.
 
+use std::time::{Duration, Instant};
+
 use eframe::egui::{self, Color32, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
 use egui_phosphor::regular as icon;
 
 use super::text::{Weight::*, line};
 use super::widgets::{self, *};
 use super::App;
-use crate::images;
-use crate::model::{Card, Kind};
-use crate::theme::mix;
+use crate::model::{Card, Command, Kind};
+use crate::soloist::{self, Setup};
+use crate::theme::{Theme, mix};
+use crate::{images, os};
 
 const PAD: f32 = 28.0;
 const CARD_GAP: f32 = 4.0;
@@ -421,8 +424,83 @@ impl App {
         let label = if first { "Sign in with Spotify" } else { "Try again" };
         let w = line(label, 13.0, Semi, t.text).width(ui.painter()) + 32.0;
         if button(ui, c + Vec2::new(w * 0.5, 78.0), label, true, &t).clicked() {
-            self.send(if first { crate::model::Command::Login } else { crate::model::Command::ReloadLibrary });
+            self.send(if first { Command::Login } else { Command::ReloadLibrary });
         }
+    }
+
+    /// Guide through installing Soloist and its API key. False when neither is the problem.
+    pub(super) fn soloist_setup(&mut self, ui: &mut Ui) -> bool {
+        const EVERY: Duration = Duration::from_secs(1);
+        let before = self.setup.map(|s| s.0);
+        if self.setup.is_none_or(|s| s.1.elapsed() >= EVERY) {
+            self.setup = Some((soloist::setup(), Instant::now()));
+        }
+        let step = self.setup.map_or(Setup::Done, |s| s.0);
+        if step == Setup::Done {
+            if before.is_some_and(|b| b != Setup::Done) {
+                self.engine_error = None;
+                self.send(Command::RestartEngine(Box::new(self.settings.clone())));
+                return true;
+            }
+            return false;
+        }
+        // Continue by itself once the user has done their part elsewhere.
+        ui.ctx().request_repaint_after(EVERY);
+
+        let manual = format!("{} setup-api-key", soloist::binary().unwrap_or_default().display());
+        let (title, detail, steps, link, url, action) = match step {
+            Setup::Install => (
+                "Add Spotify's player",
+                "Spotifast plays music through Soloist, a free download from Spotify.",
+                [
+                    "Download Soloist for your system and unpack it".to_string(),
+                    format!("Move {} into the folder that opens below", os::SOLOIST),
+                    "Come back here; Spotifast continues by itself".to_string(),
+                ],
+                "Download page",
+                "https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates",
+                "Open folder",
+            ),
+            _ => (
+                "Add your Soloist key",
+                "Spotify gives every Premium account its own free key. It stays on this computer.",
+                [
+                    "Create a Soloist API key on Spotify's site and copy it".to_string(),
+                    if cfg!(windows) {
+                        "Choose “Enter key”, paste it with a right click and press Enter".to_string()
+                    } else {
+                        "Run the copied command in a terminal and paste the key".to_string()
+                    },
+                    "Come back here; Spotifast continues by itself".to_string(),
+                ],
+                "Get a key",
+                "https://developer.spotify.com/dashboard/soloist",
+                if cfg!(windows) { "Enter key" } else { "Copy command" },
+            ),
+        };
+        let t = self.theme;
+        let c = ui.max_rect().center();
+        let p = ui.painter();
+        glyph(p, c - Vec2::new(0.0, 150.0), icon::SPEAKER_HIGH, 44.0, t.accent, false);
+        line(title, 24.0, Display, t.text).center(p, c - Vec2::new(0.0, 98.0));
+        line(detail, 14.0, Regular, t.sub).center(p, c - Vec2::new(0.0, 68.0));
+        numbered(p, c - Vec2::new(0.0, 20.0), &steps, &t);
+        let y = c.y + 122.0;
+        let width = |label| line(label, 13.0, Semi, t.text).width(ui.painter()) + 32.0;
+        let left = c.x - (width(link) + 12.0 + width(action)) * 0.5;
+        let (first, second) = (left + width(link), left + width(link) + 12.0 + width(action));
+        if button(ui, Pos2::new(first, y), link, true, &t).clicked() {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+        }
+        if button(ui, Pos2::new(second, y), action, false, &t).clicked() {
+            if step == Setup::Install {
+                let _ = std::fs::create_dir_all(soloist::install_dir());
+                os::open_folder(&soloist::install_dir());
+            } else if !soloist::binary().is_some_and(|b| os::enter_api_key(&b)) {
+                ui.ctx().copy_text(manual);
+            }
+        }
+        true
     }
 
     /// Soloist runs but has no Spotify account yet; that is done from another Spotify app.
@@ -435,14 +513,19 @@ impl App {
         line("Connect the player to your account", 24.0, Display, t.text).center(p, c - Vec2::new(0.0, 74.0));
         let device = format!("Open the device list and choose “{}”", self.settings.device_name);
         let steps = ["Open Spotify on your phone, on the same Wi-Fi", "Start playing any song", &device];
-        for (i, s) in steps.iter().enumerate() {
-            let y = c.y - 24.0 + i as f32 * 42.0;
-            let x = c.x - 180.0;
-            p.circle_filled(Pos2::new(x, y), 13.0, t.raised);
-            line(&(i + 1).to_string(), 13.0, Semi, t.text).center(p, Pos2::new(x, y));
-            line(s, 14.5, Regular, t.text).left(p, Pos2::new(x + 28.0, y));
-        }
+        numbered(p, c - Vec2::new(0.0, 24.0), &steps.map(String::from), &t);
         line("You only need to do this once.", 13.0, Regular, t.sub).center(p, c + Vec2::new(0.0, 118.0));
+    }
+}
+
+/// Numbered instructions, centred as a block, with the first line at `top`.
+fn numbered(p: &egui::Painter, top: Pos2, steps: &[String], t: &Theme) {
+    let width = steps.iter().map(|s| line(s, 14.5, Regular, t.text).width(p)).fold(0.0, f32::max) + 41.0;
+    for (i, s) in steps.iter().enumerate() {
+        let at = Pos2::new(top.x - width * 0.5 + 13.0, top.y + i as f32 * 42.0);
+        p.circle_filled(at, 13.0, t.raised);
+        line(&(i + 1).to_string(), 13.0, Semi, t.text).center(p, at);
+        line(s, 14.5, Regular, t.text).left(p, at + Vec2::new(28.0, 0.0));
     }
 }
 

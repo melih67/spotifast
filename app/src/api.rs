@@ -5,11 +5,11 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use futures_util::stream::{self, StreamExt};
-use librespot::core::{
+use librespot_core::{
     Error, SpotifyId, authentication::Credentials, cache::Cache, config::SessionConfig,
     error::ErrorKind, session::Session,
 };
-use librespot::protocol::{
+use librespot_protocol::{
     extended_metadata::{BatchedEntityRequest, EntityRequest, ExtensionQuery},
     extension_kind::ExtensionKind,
     metadata as pb,

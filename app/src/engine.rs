@@ -12,7 +12,7 @@ use tokio::task::JoinHandle;
 
 use crate::api::Api;
 use crate::model::{Card, Command, Event, Library, Page, Player, Settings, Status};
-use crate::mpris::Mpris;
+use crate::os::media::MediaControls;
 use crate::soloist::{self, LinkEvent, SoloistLink, Update};
 use crate::{auth, store};
 
@@ -105,7 +105,7 @@ async fn run(
     let (link, mut soloist) = SoloistLink::start(settings.clone());
     let session = Session { api: Default::default(), events: events.clone() };
     let raise = events.clone();
-    let mpris = Mpris::new(cmd_tx, Arc::new(move || raise.emit(Event::Raise))).await;
+    let media = MediaControls::new(cmd_tx, Arc::new(move || raise.emit(Event::Raise))).await;
 
     load_library(session.clone(), events.clone(), true);
 
@@ -123,7 +123,7 @@ async fn run(
         tokio::select! {
             Some(ev) = soloist.recv() => {
                 e.on_soloist(ev);
-                if let Some(m) = &mpris {
+                if let Some(m) = &media {
                     m.update(&e.player).await;
                 }
             }
@@ -335,7 +335,7 @@ impl Engine {
                 });
             }
             Command::LoadDevices => {
-                tokio::task::spawn_blocking(move || events.emit(Event::Devices(soloist::audio_devices())));
+                tokio::task::spawn_blocking(move || events.emit(Event::Devices(crate::os::audio_devices())));
             }
             Command::Search(query) => {
                 tokio::spawn(async move {

@@ -1,23 +1,18 @@
 //! Live analysis of what Spotifast is playing, for the visuals.
 //!
-//! Soloist plays through the system mixer, so its output can be read back from there. Only the
-//! stream that belongs to the Soloist process is tapped, never a microphone or another app, and
+//! Soloist plays through the system mixer, so its output can be read back from there (see `tap` in
+//! the `linux` and `windows` modules). Only the stream that belongs to the Soloist process is tapped, never a microphone or another app, and
 //! only while a visual is on screen. Nothing is stored.
 
 use std::f32::consts::PI;
-use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
-use tokio::io::AsyncReadExt;
-use tokio::process::Command;
-
 pub const BANDS: usize = 48;
-const RATE: f32 = 44_100.0;
+pub const RATE: f32 = 44_100.0;
 const FFT: usize = 2048;
 /// Samples per analysis step, 60 per second
-const HOP: usize = 735;
+pub const HOP: usize = 735;
 const LOWEST: f32 = 40.0;
 const HIGHEST: f32 = 14_000.0;
 
@@ -39,7 +34,7 @@ impl Default for Frame {
     }
 }
 
-struct Tap {
+pub struct Tap {
     frame: Mutex<(Frame, Instant)>,
     wanted: Mutex<Instant>,
     wake: tokio::sync::Notify,
@@ -77,8 +72,15 @@ pub fn frame() -> Frame {
 }
 
 impl Tap {
-    fn wanted(&self) -> bool {
+    /// Whether a visual is on screen; the capture stops when it is not.
+    pub fn wanted(&self) -> bool {
         *self.wanted.lock().unwrap() > Instant::now()
+    }
+
+    /// Analyse one step of `HOP` mono samples and publish the result.
+    pub fn feed(&self, analyzer: &mut Analyzer, samples: impl Iterator<Item = f32>) {
+        analyzer.push(samples);
+        *self.frame.lock().unwrap() = (analyzer.frame, Instant::now());
     }
 }
 
@@ -88,68 +90,18 @@ async fn run(tap: Arc<Tap>) {
             tap.wake.notified().await;
             continue;
         }
-        let Some(stream) = soloist_stream().await else {
+        let Some(pid) = crate::soloist::pid() else {
             tokio::time::sleep(Duration::from_millis(400)).await;
             continue;
         };
-        if let Err(e) = listen(&tap, stream).await {
+        if let Err(e) = crate::os::tap::listen(&tap, pid).await {
             log::debug!("audio tap: {e}");
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
 }
 
-async fn pactl(what: &str) -> Vec<Value> {
-    let out = Command::new("pactl").args(["-f", "json", "list", what]).stdin(Stdio::null()).output().await;
-    out.ok().and_then(|o| serde_json::from_slice(&o.stdout).ok()).unwrap_or_default()
-}
-
-/// Mixer index of the playback stream owned by our Soloist process.
-async fn soloist_stream() -> Option<u64> {
-    let pid = crate::soloist::pid()?.to_string();
-    let (clients, inputs) = tokio::join!(pactl("clients"), pactl("sink-inputs"));
-    find_stream(&pid, &clients, &inputs)
-}
-
-fn find_stream(pid: &str, clients: &[Value], inputs: &[Value]) -> Option<u64> {
-    let number = |v: &Value| v.as_u64().or_else(|| v.as_str()?.parse().ok());
-    let ours: Vec<u64> = clients
-        .iter()
-        .filter(|c| c["properties"]["application.process.id"].as_str() == Some(pid))
-        .filter_map(|c| number(&c["index"]))
-        .collect();
-    let input = inputs.iter().find(|i| number(&i["client"]).is_some_and(|c| ours.contains(&c)))?;
-    number(&input["index"])
-}
-
-async fn listen(tap: &Tap, stream: u64) -> anyhow::Result<()> {
-    let mut child = Command::new("parec")
-        .arg(format!("--monitor-stream={stream}"))
-        .args(["--format=float32le", "--rate=44100", "--channels=1", "--latency-msec=15"])
-        .args(["--client-name=Spotifast", "--stream-name=Visuals"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()?;
-    let mut out = child.stdout.take().expect("piped");
-    let mut analyzer = Analyzer::default();
-    let mut bytes = [0u8; HOP * 4];
-    while tap.wanted() {
-        // Paused streams deliver nothing; look the stream up again, as a new song may replace it.
-        match tokio::time::timeout(Duration::from_secs(1), out.read_exact(&mut bytes)).await {
-            Err(_) => break,
-            Ok(r) => r?,
-        };
-        let samples = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-        analyzer.push(samples);
-        *tap.frame.lock().unwrap() = (analyzer.frame, Instant::now());
-    }
-    let _ = child.kill().await;
-    Ok(())
-}
-
-struct Analyzer {
+pub struct Analyzer {
     ring: Vec<f32>,
     frame: Frame,
     /// Recent maximum in dB, so quiet songs and low volumes still fill the range
@@ -254,7 +206,6 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn tone(hz: f32, volume: f32, steps: usize) -> Frame {
         let mut a = Analyzer::default();
@@ -293,14 +244,5 @@ mod tests {
             a.push((0..HOP).map(|i| ((s * HOP + i) as f32 * 70.0 * 2.0 * PI / RATE).sin() * kick * 0.6));
         }
         assert!((6..=9).contains(&a.frame.beats), "{}", a.frame.beats);
-    }
-
-    #[test]
-    fn only_our_stream_is_tapped() {
-        let client = |i: &str, pid: &str| json!({"index": i, "properties": {"application.process.id": pid}});
-        let clients = [client("5", "100"), client("6", "200")];
-        let inputs = [json!({"index": 50, "client": "5"}), json!({"index": 60, "client": "6"})];
-        assert_eq!(find_stream("200", &clients, &inputs), Some(60));
-        assert_eq!(find_stream("300", &clients, &inputs), None);
     }
 }

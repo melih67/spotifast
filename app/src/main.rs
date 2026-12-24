@@ -1,10 +1,14 @@
+// A release build on Windows must not open a console window.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod api;
 mod auth;
 mod engine;
 mod images;
-mod ipc;
 mod model;
-mod mpris;
+#[cfg_attr(unix, path = "linux/mod.rs")]
+#[cfg_attr(windows, path = "windows/mod.rs")]
+mod os;
 mod soloist;
 mod spectrum;
 mod store;
@@ -16,6 +20,7 @@ use std::time::Duration;
 use eframe::egui;
 
 use model::{Command, Event, Settings};
+use os::ipc;
 
 const USAGE: &str = "\
 Spotifast, a native Spotify client
@@ -31,6 +36,7 @@ Without a command, starts Spotifast or brings its window to the front.";
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    os::prepare(!args.is_empty());
     let mut open = None;
     match args.as_slice() {
         [] => {}
@@ -57,13 +63,9 @@ fn main() -> eframe::Result<()> {
         return Ok(());
     }
 
-    // Run through XWayland: the native Wayland surface does not present reliably on this
-    // project's target machine, and window moves and resizes are better behaved under X11.
-    // SAFETY: no other thread exists yet.
-    unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
-
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,spotifast=info"))
         .format_timestamp(None)
+        .target(os::log_target())
         .init();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -93,6 +95,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             let (tx, rx) = std::sync::mpsc::channel();
             let ctx = cc.egui_ctx.clone();
+            os::window_created(cc);
             let events = engine::Events::new(tx, move || ctx.request_repaint());
             images::init(&handle, cc.egui_ctx.clone());
             spectrum::init(&handle);
@@ -102,7 +105,7 @@ fn main() -> eframe::Result<()> {
                 events.emit(Event::Open(target));
             }
             let remote = cmd.clone();
-            ipc::listen(move |msg| {
+            ipc::listen(&handle, move |msg| {
                 let command = match msg.as_str() {
                     "play-pause" => Command::TogglePlay,
                     "next" => Command::Next,
@@ -124,5 +127,8 @@ fn main() -> eframe::Result<()> {
         let _ = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), engine).await });
     }
     runtime.shutdown_background();
+    if let Err(e) = &result {
+        os::fatal(&format!("Spotifast could not open its window. Updating the graphics driver may help.\n\n{e}"));
+    }
     result
 }

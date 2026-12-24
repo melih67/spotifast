@@ -18,7 +18,7 @@ pub fn send(message: &str) -> bool {
 }
 
 /// Become the running instance and pass incoming messages to `handler`.
-pub fn listen(handler: impl Fn(String) + Send + 'static) {
+pub fn listen(_: &tokio::runtime::Handle, handler: impl Fn(String) + Send + 'static) {
     let path = socket_path();
     // Nothing answered `send`, so a leftover socket belongs to a dead process.
     let _ = std::fs::remove_file(&path);
