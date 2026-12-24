@@ -31,6 +31,13 @@ pub fn touch() -> bool {
     remote::enabled() && !os::is_tv()
 }
 
+/// Start here with a TV remote, when it is nowhere else yet.
+pub fn focus_first(ui: &Ui, resp: &egui::Response) {
+    if os::is_tv() && ui.memory(|m| m.focused().is_none()) {
+        resp.request_focus();
+    }
+}
+
 impl App {
     /// Choose between the layouts; returns the part of the screen that is free to use.
     pub(super) fn fit(&mut self, ctx: &egui::Context) -> Rect {
@@ -338,7 +345,9 @@ impl App {
         line(&pairing.code, 38.0, Display, t.accent).center(&p, Pos2::new(x, y + 74.0));
         let label = if os::is_tv() { "Get a new code" } else { "Open in browser" };
         let w = line(label, 13.0, Semi, t.text).width(&p) + 32.0;
-        if button(ui, Pos2::new(x + w * 0.5, y + 126.0), label, true, &t).clicked() {
+        let resp = button(ui, Pos2::new(x + w * 0.5, y + 126.0), label, true, &t);
+        focus_first(ui, &resp);
+        if resp.clicked() {
             if os::is_tv() {
                 self.send(Command::Login);
             } else {
@@ -377,6 +386,9 @@ impl App {
     pub(super) fn tv_focus(&self, ctx: &egui::Context) {
         let Some(id) = ctx.memory(|m| m.focused()) else { return };
         let Some(resp) = ctx.read_response(id) else { return };
+        if ctx.data(|d| d.get_temp(editing())) == Some(id) {
+            return; // Text fields draw a border of their own.
+        }
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("tv_focus")));
         let r = resp.rect.expand(3.0);
         p.rect_stroke(r, rounding((r.height() * 0.5).min(10.0)), Stroke::new(2.5_f32, self.theme.text), StrokeKind::Outside);

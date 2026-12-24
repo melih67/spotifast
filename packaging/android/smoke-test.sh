@@ -20,8 +20,11 @@ sleep 12
 shot start
 alive start
 if [[ $name == tv ]]; then
-    # The arrows reach the sign-in button, OK presses it.
-    for key in DPAD_DOWN DPAD_RIGHT DPAD_DOWN DPAD_DOWN; do
+    # The sign-in button is selected; OK shows the code. The arrows then move away from it.
+    adb shell input keyevent KEYCODE_DPAD_CENTER
+    sleep 5
+    shot code
+    for key in DPAD_LEFT DPAD_UP; do
         adb shell input keyevent KEYCODE_$key
         sleep 1
     done

@@ -410,7 +410,7 @@ impl App {
 
     // ───────────── onboarding ─────────────
 
-    fn signed_out(&mut self, ui: &mut Ui) {
+    pub(super) fn signed_out(&mut self, ui: &mut Ui) {
         if self.pairing_code(ui) {
             return;
         }
@@ -431,7 +431,9 @@ impl App {
         widgets::message(ui, c, icon::USER_CIRCLE, title, detail, &t);
         let label = if first { "Sign in with Spotify" } else { "Try again" };
         let w = line(label, 13.0, Semi, t.text).width(ui.painter()) + 32.0;
-        if button(ui, c + Vec2::new(w * 0.5, 78.0), label, true, &t).clicked() {
+        let resp = button(ui, c + Vec2::new(w * 0.5, 78.0), label, true, &t);
+        phone::focus_first(ui, &resp);
+        if resp.clicked() {
             self.send(if first { Command::Login } else { Command::ReloadLibrary });
         }
     }

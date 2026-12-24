@@ -752,7 +752,7 @@ impl App {
             }
             region(ui, "panel", rect, &mut |a, ui| {
                 // Swallow clicks so they do not reach content underneath.
-                ui.interact(rect, ui.id().with("bg"), egui::Sense::click_and_drag());
+                ui.interact(rect, ui.id().with("bg"), egui::Sense::CLICK | egui::Sense::DRAG);
                 ui.painter().rect_filled(rect, 0.0, t.surface);
                 a.side_panel(ui);
                 widgets::round_corners(ui.painter(), rect, RADIUS, t.base);
@@ -785,6 +785,8 @@ impl App {
             return;
         }
         match self.view.clone() {
+            // Nothing can be found or listed without an account.
+            View::Search | View::Library if self.session_error.as_deref() == Some("not signed in") => self.signed_out(ui),
             View::Home => self.home(ui),
             View::Search => self.search_view(ui),
             View::Page(uri) => self.page(ui, &uri),

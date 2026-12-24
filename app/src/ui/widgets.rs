@@ -250,8 +250,16 @@ pub struct Field<'a> {
 }
 
 /// A single-line text field with a leading icon and a clear button.
+/// Where the id of the last edited text field is kept.
+pub fn editing() -> Id {
+    Id::new("editing")
+}
+
 pub fn text_field(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, f: Field, t: &Theme) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
+    if focused {
+        ui.data_mut(|d| d.insert_temp(editing(), id));
+    }
     let hovered = ui.rect_contains_pointer(rect);
     let r = rounding((rect.height() * 0.5).min(20.0));
     ui.painter().rect_filled(rect, r, mix(f.bg, t.text, if hovered || focused { 0.04 } else { 0.0 }));
@@ -269,7 +277,7 @@ pub fn text_field(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, f: Field,
     let h = f.size * 1.5;
     let inner = Rect::from_min_max(Pos2::new(left, rect.center().y - h * 0.5), Pos2::new(right, rect.center().y + h * 0.5));
     // Clicking the padding focuses the field too.
-    if ui.interact(rect, id.with("frame"), Sense::click()).on_hover_cursor(CursorIcon::Text).clicked() {
+    if ui.interact(rect, id.with("frame"), Sense::CLICK).on_hover_cursor(CursorIcon::Text).clicked() {
         ui.memory_mut(|m| m.request_focus(id));
     }
     let edit = TextEdit::singleline(value)
@@ -285,6 +293,11 @@ pub fn text_field(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, f: Field,
     let mut resp = ui.new_child(egui::UiBuilder::new().max_rect(inner)).put(inner, edit);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     ui.ctx().accesskit_node_builder(id, |node| node.set_label(f.hint));
+    if focused && crate::os::is_tv() {
+        // Otherwise a TV remote could not leave the field again: the arrows would only move the cursor.
+        let keep = egui::EventFilter { horizontal_arrows: !value.is_empty(), ..Default::default() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(id, keep));
+    }
     if clear {
         let b = IconButton::new(icon::X, "Clear", t.sub).size(14.0);
         if b.show(ui, Pos2::new(rect.right() - 20.0, rect.center().y), id.with("clear"), t).clicked() {

@@ -371,7 +371,7 @@ impl App {
         let artist = page.kind == Kind::Artist;
         let h = PINNED + if artist { 0.0 } else { COLUMN_HEAD };
         let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), h));
-        ui.interact(bar, ui.id().with("pinned"), Sense::click());
+        ui.interact(bar, ui.id().with("pinned"), Sense::CLICK);
         ui.set_opacity(k);
         let p = ui.painter().clone();
         p.rect_filled(bar, 0.0, mix(tint, t.surface, 0.55));

@@ -45,7 +45,7 @@ impl App {
 
         // The empty parts of the bar move the window.
         if !self.settings.system_titlebar {
-            let drag = ui.interact(rect, ui.id().with("titlebar"), Sense::click_and_drag());
+            let drag = ui.interact(rect, ui.id().with("titlebar"), Sense::CLICK | Sense::DRAG);
             if drag.drag_started_by(egui::PointerButton::Primary) {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             }

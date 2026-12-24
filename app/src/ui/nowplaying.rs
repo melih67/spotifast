@@ -112,7 +112,7 @@ impl App {
         let rect = screen.translate(Vec2::new(0.0, (1.0 - open) * (1.0 - open) * screen.height()));
         let mut ui = ui.new_child(UiBuilder::new().id_salt("now_playing").max_rect(rect));
         let ui = &mut ui;
-        ui.interact(rect, ui.id().with("bg"), Sense::click_and_drag());
+        ui.interact(rect, ui.id().with("bg"), Sense::CLICK | Sense::DRAG);
 
         // Always dark: it sits on darkened artwork whatever the theme.
         let normal = self.theme;

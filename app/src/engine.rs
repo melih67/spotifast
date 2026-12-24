@@ -124,6 +124,8 @@ struct Engine {
     device: Option<String>,
     /// Position to resume from once a restarted Soloist is back.
     resume: Option<u64>,
+    /// The sign-in in progress; a new one replaces it
+    login: Option<tokio::task::JoinHandle<()>>,
     /// Track whose analysis was last asked for
     analysed: Option<String>,
 }
@@ -156,6 +158,7 @@ async fn run(
         device: None,
         resume: None,
         analysed: None,
+        login: None,
     };
     let mut visuals = tokio::time::interval(Duration::from_millis(500));
     let mut resync = tokio::time::interval(Duration::from_secs(30));
@@ -423,8 +426,11 @@ impl Engine {
                 });
             }
             Command::Login => {
+                if let Some(old) = self.login.take() {
+                    old.abort();
+                }
                 let link = self.link.clone();
-                tokio::spawn(async move {
+                self.login = Some(tokio::spawn(async move {
                     let result = if remote::enabled() {
                         let done = auth::pairing_login(|p| events.emit(Event::Pairing(Some(p)))).await;
                         events.emit(Event::Pairing(None));
@@ -447,7 +453,7 @@ impl Engine {
                         }
                         Err(e) => events.error(format!("Sign-in failed: {e}")),
                     }
-                });
+                }));
             }
             Command::RestartEngine(settings) => {
                 self.resume = self.player.is_playing().then(|| self.player.live_position_ms());
