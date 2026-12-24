@@ -1,9 +1,19 @@
-First version for Windows.
+Spotifast now runs on Windows, macOS, Linux, Android, Android TV and iPhone.
 
-**Windows 10 or 11 (64-bit):** download `spotifast-windows-x64.zip`, unpack it and start `spotifast.exe`. The program is not signed, so Windows may warn about it: choose **More info → Run anyway**. The app then guides you through adding Soloist, Spotify's own player, and linking your account.
+| System | File | How to install |
+|---|---|---|
+| Windows 10/11, 64-bit | `spotifast-windows-x64.zip` | Unpack it, start `spotifast.exe`. If Windows warns: **More info → Run anyway** |
+| macOS 11+, Apple silicon | `spotifast-macos-arm64.dmg` | Drag it to Applications, open it once, then allow it under **System Settings → Privacy & Security → Open Anyway** |
+| Ubuntu 22.04+, Debian 12+ | `spotifast-linux-x86_64.deb` or `-arm64.deb` | `sudo apt install ./spotifast-linux-x86_64.deb` |
+| Other Linux | `spotifast-linux-x86_64.tar.gz` or `-arm64.tar.gz` | Unpack it, run `./install.sh` |
+| Android 7+ and Android TV | `spotifast-android.apk` | Open the file on the device and allow the installation |
+| iPhone and iPad, iOS 14+ | `spotifast-ios-unsigned.ipa` | Install it with [AltStore](https://altstore.io) or [Sideloadly](https://sideloadly.io), which sign it with your Apple account |
 
-**Linux:** clone the repository and run `packaging/install.sh`.
+**You need Spotify Premium.**
 
-You need Spotify Premium. This Windows version is new and has had little testing on real PCs, so please report what does not work.
+- **On computers** Spotifast plays the music itself, through Soloist, Spotify's own player. The app guides you through adding it. Spotify has no Soloist for Macs with an Intel processor.
+- **On phones and TVs** Spotifast is a remote control: your library, search, lyrics, queue and visuals, with the sound coming from Spotifast on a computer or from any Spotify app or speaker of your account. Spotify offers no player that other apps could use there, so open Spotify on the device that should play first.
+
+None of the files are signed by Microsoft or Apple, hence the warnings. The Mac, phone and TV versions are new: they are built and started automatically, but have not been used on real devices yet. Please report what does not work.
 
 Not affiliated with or endorsed by Spotify.

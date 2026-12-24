@@ -1,10 +1,12 @@
 <p align="center"><img src="app/assets/icon.svg" width="112" alt=""></p>
 <h1 align="center">Spotifast</h1>
-<p align="center">A fast, native Spotify client for Linux and Windows, written in Rust.</p>
+<p align="center">A fast, native Spotify client for Windows, macOS, Linux, Android, Android TV and iPhone, written in Rust.</p>
 
 No Electron and no web view. Spotifast draws its own interface with
-[egui](https://github.com/emilk/egui), plays lossless audio through Spotify's official headless
-player, [Soloist](https://developer.spotify.com/documentation/soloist), and idles at 0% CPU.
+[egui](https://github.com/emilk/egui) and idles at 0% CPU. On computers it plays lossless audio
+through Spotify's official headless player,
+[Soloist](https://developer.spotify.com/documentation/soloist). On phones and TVs it is a remote
+control for the music playing on your other devices.
 
 **Needs Spotify Premium.** Not affiliated with or endorsed by Spotify.
 
@@ -20,44 +22,70 @@ player, [Soloist](https://developer.spotify.com/documentation/soloist), and idle
 - **Now Playing** with time-synced lyrics (click a line to jump to it) and three visuals that react
   to the music: Halo, Spectrum and Aurora, coloured from the album art
 - **Eight themes**, any accent colour, or an accent that follows the album art
+- **Phones and TVs** get their own layout, a device picker, and sign-in with a code; TVs work with the
+  arrow keys of the remote
 - **Desktop integration**: media keys and system media controls, a single instance, and command-line control
 
-## Install on Windows
+## Install
 
-You need 64-bit Windows 10 or 11.
+Everything is on the [latest release](../../releases/latest).
 
-1. Download `spotifast-windows-x64.zip` from the [latest release](../../releases/latest) and unpack it
-   anywhere.
-2. Start `spotifast.exe`. The program is not signed, so Windows may warn about it: choose
-   **More info → Run anyway**.
-3. Follow the steps in the window. They cover [Soloist](#about-soloist), your account and your
-   library.
+| System | File |
+|---|---|
+| Windows 10 or 11, 64-bit | `spotifast-windows-x64.zip` |
+| macOS 11 or newer, Apple silicon | `spotifast-macos-arm64.dmg` |
+| Ubuntu 22.04, Debian 12 or newer | `spotifast-linux-x86_64.deb`, `spotifast-linux-arm64.deb` |
+| Other Linux distributions | `spotifast-linux-x86_64.tar.gz`, `spotifast-linux-arm64.tar.gz` |
+| Android 7 or newer, Android TV | `spotifast-android.apk` |
+| iPhone and iPad, iOS 14 or newer | `spotifast-ios-unsigned.ipa` |
 
-## Install on Linux
+### On a computer
 
-You need PipeWire or PulseAudio, a recent stable [Rust](https://rustup.rs) toolchain and a few
-packages. On Ubuntu or Debian:
+- **Windows:** unpack the archive and start `spotifast.exe`. The program is not signed, so Windows may
+  warn about it: choose **More info → Run anyway**.
+- **macOS:** drag Spotifast to Applications and open it. macOS refuses the first time, because the app
+  is not registered with Apple: allow it under **System Settings → Privacy & Security → Open Anyway**.
+- **Linux:** `sudo apt install ./spotifast-linux-x86_64.deb`, or unpack the archive and run
+  `./install.sh`. The visuals and the choice of output device need `pactl` and `parec`, usually in a
+  package called `pulseaudio-utils`.
 
-```bash
-sudo apt install build-essential pkg-config libssl-dev pulseaudio-utils
-```
+Then follow the steps in the window. They cover [Soloist](#about-soloist), your account and your
+library.
 
-Then, in a clone of this repository:
+### On a phone or TV
+
+- **Android:** open the APK on the device and allow the installation. On a TV, send the file over with
+  an app such as *Send files to TV* and open it there.
+- **iPhone:** Apple only runs signed apps. [AltStore](https://altstore.io) and
+  [Sideloadly](https://sideloadly.io) sign the file with your own Apple account and install it. With a
+  free account this has to be repeated every 7 days.
+
+Sign in by scanning the code or opening the link, then pick a song. **The sound comes from another
+device**: Spotifast on a computer, or any Spotify app or speaker of your account. Open one of them
+first, then choose it with the device button in Now Playing. Spotify offers no player that other apps
+could use on phones and TVs.
+
+### From source
+
+With a recent stable [Rust](https://rustup.rs) and, on Ubuntu or Debian,
+`sudo apt install build-essential pkg-config libssl-dev`:
 
 ```bash
 packaging/install.sh
 ```
 
-This builds the app and installs it for your user, including a launcher entry and icon. Start it and
-follow the steps in the window. `packaging/install.sh --uninstall` removes it again.
+This builds the app and installs it for your Linux user; `--uninstall` removes it again. The other
+systems have a `build.sh` each under `packaging/`.
 
 ## About Soloist
 
-Spotify distributes Soloist itself, so it is not included here. The first start guides you through:
+Computers only. Spotify distributes Soloist itself, so it is not included here. There is no version
+for Macs with an Intel processor. The first start guides you through:
 
 1. Downloading it from
    [Spotify's site](https://developer.spotify.com/documentation/soloist/reference/downloads-and-updates)
-   into the folder the app opens (`%LOCALAPPDATA%\spotifast\bin` or `~/.local/share/spotifast/bin`).
+   into the folder the app opens (`%LOCALAPPDATA%\spotifast\bin`, `~/.local/share/spotifast/bin`, or
+   `~/Library/Application Support/spotifast/bin`).
 2. Creating your own free Soloist API key. Everyone needs their own; do not share it.
 3. Linking the player to your account from the Spotify app on your phone.
 4. Signing in to load your library, on Spotify's own page in your browser.
@@ -66,6 +94,8 @@ Soloist builds stop working 90 days after they are made. **Settings → Audio en
 days are left. To update, close Spotifast and replace the Soloist program from step 1.
 
 ## Keyboard
+
+On a Mac, use `Cmd` instead of `Ctrl`.
 
 | Key | Action | Key | Action |
 |---|---|---|---|
@@ -89,9 +119,11 @@ spotifast open https://open.spotify.com/album/...
 
 ## Privacy
 
-Your Spotify sign-in token is stored in your user profile (`~/.config/spotifast`, or
-`%APPDATA%\spotifast`) and is sent only to Spotify. The visuals analyse Spotifast's own audio stream, never the microphone or other
-apps, only while one is on screen, and store nothing.
+Your Spotify sign-in token is stored in your user profile (`~/.config/spotifast`,
+`%APPDATA%\spotifast`, `~/Library/Application Support/spotifast`, or the app's private folder on phones)
+and is sent only to Spotify. On Linux and Windows the visuals analyse Spotifast's own audio stream,
+never the microphone or other apps, only while one is on screen, and store nothing. Elsewhere they
+follow Spotify's own analysis of the song.
 
 ## Good to know
 

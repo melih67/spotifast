@@ -265,6 +265,26 @@ pub async fn access_token() -> Result<StoredTokens> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn answers_the_browser() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let browser = tokio::spawn(async move {
+            let ask = |path: &'static str| async move {
+                let mut s = tokio::net::TcpStream::connect(address).await.unwrap();
+                s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).await.unwrap();
+                let mut answer = String::new();
+                s.read_to_string(&mut answer).await.unwrap();
+                answer
+            };
+            (ask("/login?code=evil&state=other").await, ask("/login?code=good&state=mine").await)
+        });
+        assert_eq!(wait_for_code(&listener, "mine").await.unwrap(), "good");
+        let (forged, real) = browser.await.unwrap();
+        assert!(forged.starts_with("HTTP/1.1 404"), "{forged}");
+        assert!(real.starts_with("HTTP/1.1 200") && real.contains("You are signed in"), "{real}");
+    }
+
     #[test]
     fn reads_the_callback() {
         let request = |q: &str| format!("GET /login?{q} HTTP/1.1\r\nHost: 127.0.0.1\r\n");

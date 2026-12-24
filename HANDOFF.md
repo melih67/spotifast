@@ -9,8 +9,12 @@ Working. Verified in the running app: every view, playback from any song in a
 playlist, liked songs, search results, radio, queue, like and unlike, lyrics, visuals, themes,
 settings persistence, engine restart with playback resuming, cold start, single instance, MPRIS.
 
-The Windows version is built and unit-tested on Windows by GitHub Actions, and its window was checked
-under Wine. Playback, media keys and the visuals still need a check on a real Windows PC.
+GitHub Actions builds, tests and starts every version, and keeps screenshots as `screen-*` artifacts.
+The phone and TV layouts were also used on Linux against a real Soloist (`SPOTIFAST_REMOTE=1`): sign-in
+page, playing, pausing, skipping, seeking, lyrics and visuals. Not checked yet on real devices:
+
+- Windows and macOS with Soloist: playback, media keys, reading the device id from its log
+- Android, Android TV and iOS signed in to an account
 
 Not done:
 
@@ -25,18 +29,20 @@ never blocks and holds no async code.
 
 | File in `app/src` | Role |
 |---|---|
-| `main.rs` | Command line, single instance, runtime, window |
+| `lib.rs` | Command line, single instance, runtime, window. `main.rs` only calls it, because Android loads a library |
 | `model.rs` | Shared types: settings, tracks, pages, `Command`, `Event` |
 | `engine.rs` | Handles commands, owns the player state, loads and caches pages |
 | `soloist.rs` | Runs the Soloist daemon and talks to its WebSocket API |
+| `remote.rs` | Stands in for `soloist.rs` on phones and TVs: follows and steers other devices over Spotify Connect |
+| `analysis.rs` | Drives the visuals from Spotify's analysis of a song where the sound cannot be captured |
 | `api.rs` | Library, search, lyrics and Connect commands through librespot's SpClient |
-| `auth.rs` | OAuth sign-in and token refresh |
+| `auth.rs` | Sign-in through the browser or with a code, and token refresh |
 | `spectrum.rs` | Analyses Soloist's output for the visuals; `os::tap` captures it |
 | `images.rs` | Artwork: download, disk cache, resize, colour extraction |
 | `store.rs` | Atomic writes and the JSON cache |
-| `linux/`, `windows/` | Everything system-specific behind one interface, included as `os`: process control, media keys, single instance, audio capture, emoji |
+| `linux/`, `windows/`, `macos/`, `mobile/` | Everything system-specific behind one interface, included as `os`: process control, media keys, single instance, audio capture, emoji |
 | `theme.rs` | Colour tokens and presets |
-| `ui/` | `mod` (state, input, layout), `shell` (sidebar, bars, menus), `pages` (home, search), `tracks` (lists), `nowplaying`, `visuals`, `settings`, and the `text` and `widgets` they share |
+| `ui/` | `mod` (state, input, layout), `shell` (sidebar, bars, menus), `pages` (home, search), `tracks` (lists), `nowplaying`, `phone` (layout for narrow screens, sign-in code, TV remote), `visuals`, `settings`, and the `text` and `widgets` they share |
 
 `probe/` is a diagnostic that reports which Spotify endpoints work for the signed-in account. Run it
 first when library features break: `cargo run --release -p probe`.
@@ -67,11 +73,24 @@ before Soloist first migrates it.
 **Soloist's lifetime.** A daemon started by Spotifast (recognised by `--integrator-name spotifast`)
 stops with the window. Any other running Soloist is used but left running.
 
-**The app runs under XWayland.** `main.rs` clears `WAYLAND_DISPLAY`, because the native Wayland
+**The app runs under XWayland.** `linux::prepare` clears `WAYLAND_DISPLAY`, because the native Wayland
 window did not show on the development machine.
 
 **Stopping Soloist on Windows** means pressing Ctrl+C in its hidden console (`windows::interrupt`),
 since Windows has no SIGTERM. Emoji are drawn with Direct2D because Segoe UI Emoji is a vector font.
+
+**Remote control.** `remote.rs` registers as a hidden Connect device to receive `cluster` updates, which
+name the active device, its song and queue, but no titles; those are fetched separately. Commands to
+an inactive device are refused with 403 except `play`, so resuming starts the last song again.
+
+**Signing in on phones and TVs** uses Spotify's device code flow. A browser redirect would need the app
+to stay alive in the background.
+
+**Patched crates** in `patches/`: `egui-winit` passes on Android's back button and TV media keys,
+`sysinfo` compiles for iOS. Drop them when upstream does the same.
+
+**Android** enters through `spotifast_on_create`, named in the manifest. It makes the process end with
+the activity, because winit cannot start a second event loop in one process.
 
 **Colours**: egui's `Hsva` works in linear light, so its values look much brighter than the same
 numbers in a design tool.
@@ -101,8 +120,11 @@ On Windows: `%APPDATA%\spotifast`, `%LOCALAPPDATA%\spotifast` (with `spotifast.l
 
 ## Releasing
 
-Raise the version in `Cargo.toml`, describe the release in `packaging/windows/RELEASE.md`, then push
-a matching tag such as `v0.3.0`. `.github/workflows/release.yml` tests, builds and publishes it.
+Raise the version in `Cargo.toml` and run `cargo check`, describe the release in `packaging/RELEASE.md`,
+then push a matching tag such as `v0.4.0`. `.github/workflows/release.yml` tests, builds and publishes it.
+
+Android releases are signed with a key kept in the repository secrets `ANDROID_KEYSTORE` (base64) and
+`ANDROID_KEYSTORE_PASSWORD`. Without the same key, installed apps cannot be updated.
 
 To build the Windows program on Linux (needs `gcc-mingw-w64-x86-64`):
 
@@ -124,6 +146,9 @@ To test the interface without disturbing the desktop, run it on a private X disp
 Xvfb :99 -screen 0 1360x860x24 &
 DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 target/release/spotifast
 ```
+
+Add `SPOTIFAST_REMOTE=1` for the phone version (make the window narrower than 700 points) and
+`SPOTIFAST_TV=1` as well for the TV version.
 
 There is no window manager there, so give the window focus with `xdotool windowfocus` before sending
 keys. `spotifast open settings` (or `liked`, `queue`, `lyrics`, `nowplaying`, any Spotify link)
