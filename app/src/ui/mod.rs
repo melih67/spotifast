@@ -1,0 +1,811 @@
+//! The window: application state, navigation, input handling and layout. The views live in the
+//! submodules as further `impl App` blocks.
+
+mod nowplaying;
+mod pages;
+mod settings;
+mod shell;
+mod text;
+mod tracks;
+mod widgets;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Color32, CornerRadius, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, ResizeDirection, Stroke, Ui,
+    UiBuilder, Vec2, ViewportCommand,
+};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::images;
+use crate::model::{
+    AudioDevice, Card, Command, Event, Kind, Library, Lyrics, Page, Player, QueueEntry, Repeat, SearchResults,
+    Settings, Status, Track,
+};
+use crate::theme::Theme;
+
+pub const TOP_BAR: f32 = 60.0;
+const PLAYER_BAR: f32 = 88.0;
+const GAP: f32 = 8.0;
+const RADIUS: f32 = 12.0;
+const PANEL: f32 = 340.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum View {
+    Home,
+    Search,
+    Page(String),
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Panel {
+    Queue,
+    Lyrics,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Sort {
+    #[default]
+    Default,
+    Title,
+    Artist,
+    Album,
+    Added,
+    Duration,
+}
+
+/// Filter and ordering of the track list on screen. The order is recomputed only when one of
+/// its inputs changes.
+#[derive(Default)]
+struct List {
+    uri: String,
+    filter: String,
+    sort: Sort,
+    descending: bool,
+    selected: Option<usize>,
+    order: Vec<usize>,
+    /// Inputs `order` was computed from
+    basis: (usize, String, Sort, bool),
+}
+
+#[derive(Default)]
+struct Search {
+    text: String,
+    submitted: String,
+    edited: Option<Instant>,
+    results: Option<Arc<SearchResults>>,
+    loading: bool,
+    tab: usize,
+    history: Vec<String>,
+}
+
+enum MenuTarget {
+    Track { track: Track, context: Option<String> },
+    Card(Card),
+}
+
+struct Menu {
+    pos: Pos2,
+    target: MenuTarget,
+    opened: Instant,
+}
+
+struct Toast {
+    text: String,
+    error: bool,
+    at: Instant,
+}
+
+pub struct App {
+    settings: Settings,
+    /// Audio settings Soloist is currently running with
+    applied: Settings,
+    unsaved: Option<Instant>,
+    theme: Theme,
+    styled: Option<(Theme, f32)>,
+    cmd: UnboundedSender<Command>,
+    events: Receiver<Event>,
+
+    player: Player,
+    /// A track the user just started; shown until Soloist confirms it
+    pending: Option<(Track, Instant)>,
+    /// Local volume changes win over Soloist's echo of older ones until then
+    volume_hold: Option<Instant>,
+    seek_hold: Option<(u64, Instant)>,
+    muted_from: Option<u8>,
+    queue: Vec<QueueEntry>,
+
+    library: Arc<Library>,
+    recent: Vec<Card>,
+    pages: HashMap<String, Arc<Page>>,
+    page_errors: HashMap<String, String>,
+    liked_uri: Option<String>,
+    liked: HashSet<String>,
+    lyrics: HashMap<String, Option<Arc<Lyrics>>>,
+    lyrics_requested: HashSet<String>,
+    lyrics_active: Option<usize>,
+    /// When the user last scrolled the lyrics; auto-scroll pauses for a while after
+    lyrics_touched: Option<Instant>,
+    devices: Vec<AudioDevice>,
+    build: Option<(String, i64)>,
+
+    view: View,
+    back: Vec<View>,
+    forward: Vec<View>,
+    search: Search,
+    list: List,
+    library_tab: usize,
+    library_filter: String,
+    panel: Option<Panel>,
+    fullscreen: bool,
+    expanded_shelves: HashSet<String>,
+    artist_tab: usize,
+    home_tint: Option<Color32>,
+    menu: Option<Menu>,
+    device_menu: bool,
+    toasts: Vec<Toast>,
+    accent_input: String,
+
+    session_error: Option<String>,
+    engine_error: Option<String>,
+    started: Instant,
+    /// Set by views that need a steady frame rate this frame
+    animate: bool,
+}
+
+impl App {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        settings: Settings,
+        cmd: UnboundedSender<Command>,
+        events: Receiver<Event>,
+    ) -> Self {
+        text::install(&cc.egui_ctx, false);
+        let theme = Theme::resolve(&settings, None);
+        Self {
+            accent_input: settings.custom_accent.clone().unwrap_or_default(),
+            applied: settings.clone(),
+            player: Player { volume: settings.volume, ..Default::default() },
+            settings,
+            unsaved: None,
+            theme,
+            styled: None,
+            cmd,
+            events,
+            pending: None,
+            volume_hold: None,
+            seek_hold: None,
+            muted_from: None,
+            queue: Vec::new(),
+            library: Default::default(),
+            recent: Vec::new(),
+            pages: HashMap::new(),
+            page_errors: HashMap::new(),
+            liked_uri: None,
+            liked: HashSet::new(),
+            lyrics: HashMap::new(),
+            lyrics_requested: HashSet::new(),
+            lyrics_active: None,
+            lyrics_touched: None,
+            devices: Vec::new(),
+            build: None,
+            view: View::Home,
+            back: Vec::new(),
+            forward: Vec::new(),
+            search: Search { history: crate::store::load("searches").unwrap_or_default(), ..Default::default() },
+            list: List::default(),
+            library_tab: 0,
+            library_filter: String::new(),
+            panel: None,
+            fullscreen: false,
+            expanded_shelves: HashSet::new(),
+            artist_tab: 0,
+            home_tint: None,
+            menu: None,
+            device_menu: false,
+            toasts: Vec::new(),
+            session_error: None,
+            engine_error: None,
+            started: Instant::now(),
+            animate: false,
+        }
+    }
+
+    // ───────────── state changes ─────────────
+
+    fn send(&self, c: Command) {
+        let _ = self.cmd.send(c);
+    }
+
+    fn toast(&mut self, text: impl Into<String>, error: bool) {
+        let text = text.into();
+        self.toasts.retain(|t| t.text != text);
+        self.toasts.push(Toast { text, error, at: Instant::now() });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    fn settings_changed(&mut self) {
+        self.unsaved = Some(Instant::now());
+    }
+
+    fn on_event(&mut self, ctx: &egui::Context, ev: Event) {
+        match ev {
+            Event::Player(p) => {
+                let old_volume = self.player.volume;
+                self.player = p;
+                if self.player.connected {
+                    self.engine_error = None;
+                }
+                if self.volume_hold.is_some_and(|t| t.elapsed() < Duration::from_millis(900)) {
+                    self.player.volume = old_volume;
+                }
+                if let Some((t, at)) = &self.pending {
+                    let arrived = self.player.track.as_ref().is_some_and(|p| p.uri == t.uri);
+                    if arrived || at.elapsed() > Duration::from_secs(6) {
+                        self.pending = None;
+                    }
+                }
+            }
+            Event::Queue(q) => self.queue = q,
+            Event::Library(l) => self.library = l,
+            Event::Recent(r) => self.recent = r,
+            Event::Page(p) => {
+                self.page_errors.remove(&p.uri);
+                if p.kind == Kind::Liked {
+                    self.liked_uri = Some(p.uri.clone());
+                    self.liked = p.tracks.iter().map(|t| t.uri.clone()).collect();
+                }
+                self.pages.insert(p.uri.clone(), p);
+            }
+            Event::PageFailed { uri, error } => {
+                self.page_errors.insert(uri, error);
+            }
+            Event::Search(r) => {
+                if r.query == self.search.submitted {
+                    self.search.loading = false;
+                    self.search.results = Some(Arc::new(r));
+                }
+            }
+            Event::Lyrics { uri, lyrics } => {
+                self.lyrics.insert(uri, lyrics.map(Arc::new));
+            }
+            Event::Devices(d) => self.devices = d,
+            Event::Session(e) => self.session_error = e,
+            Event::EngineError(e) => self.engine_error = Some(e),
+            Event::Raise => {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            Event::Open(target) => self.open_target(&target),
+            Event::Toast { text, error } => self.toast(text, error),
+        }
+    }
+
+    /// Open a Spotify URI or link, or one of the app's own views.
+    fn open_target(&mut self, target: &str) {
+        let uri = match target.split_once("open.spotify.com/") {
+            Some((_, path)) => {
+                let path = path.split('?').next().unwrap_or("");
+                let parts: Vec<&str> = path.split('/').filter(|p| !p.starts_with("intl-")).collect();
+                format!("spotify:{}", parts.join(":"))
+            }
+            None => target.to_string(),
+        };
+        match uri.as_str() {
+            "home" => self.open(View::Home),
+            "settings" => self.open(View::Settings),
+            "liked" => {
+                if let Some(u) = self.liked_uri.clone() {
+                    self.open(View::Page(u));
+                }
+            }
+            "nowplaying" => self.fullscreen = true,
+            "queue" => self.panel = Some(Panel::Queue),
+            "lyrics" => self.panel = Some(Panel::Lyrics),
+            u if u.starts_with("spotify:track:") => self.send(Command::Play { context: uri, track: None }),
+            u if Kind::of(u).is_some() => self.open(View::Page(uri)),
+            _ => self.toast("That link cannot be opened here", true),
+        }
+    }
+
+    fn open(&mut self, view: View) {
+        self.fullscreen = false;
+        if view != self.view {
+            self.back.push(std::mem::replace(&mut self.view, view));
+            if self.back.len() > 60 {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
+        self.entered();
+    }
+
+    fn open_uri(&mut self, uri: &str) {
+        if Kind::of(uri).is_some() {
+            self.open(View::Page(uri.to_string()));
+        }
+    }
+
+    fn navigate(&mut self, forward: bool) {
+        let (from, to) = if forward { (&mut self.forward, &mut self.back) } else { (&mut self.back, &mut self.forward) };
+        if let Some(v) = from.pop() {
+            to.push(std::mem::replace(&mut self.view, v));
+            self.entered();
+        }
+    }
+
+    /// Request whatever the current view needs.
+    fn entered(&mut self) {
+        match &self.view {
+            View::Page(uri) => {
+                if self.list.uri != *uri {
+                    self.list = List { uri: uri.clone(), ..Default::default() };
+                    self.artist_tab = 0;
+                }
+                self.page_errors.remove(uri);
+                self.send(Command::LoadPage(uri.clone()));
+            }
+            View::Settings => {
+                self.send(Command::LoadDevices);
+                if self.build.is_none() {
+                    self.build = crate::soloist::build_info();
+                }
+            }
+            View::Home => self.send(Command::LoadRecent),
+            View::Search => {}
+        }
+    }
+
+    // ───────────── playback ─────────────
+
+    /// The track to display: what the user just picked, or what Soloist reports.
+    fn current(&self) -> Option<&Track> {
+        self.pending.as_ref().map(|p| &p.0).or(self.player.track.as_ref())
+    }
+
+    fn is_current(&self, uri: &str) -> bool {
+        self.current().is_some_and(|t| t.uri == uri)
+    }
+
+    fn is_playing(&self) -> bool {
+        self.pending.is_some() || self.player.is_playing()
+    }
+
+    fn position_ms(&self) -> u64 {
+        match (&self.pending, self.seek_hold) {
+            (Some(_), _) => 0,
+            (None, Some((ms, at))) if at.elapsed() < Duration::from_millis(700) => ms,
+            _ => self.player.live_position_ms(),
+        }
+    }
+
+    /// Whether playback currently runs from this playlist, album or artist.
+    fn is_context(&self, uri: &str) -> bool {
+        let Some(c) = &self.player.context else { return false };
+        // Soloist reports Liked Songs as a personal playlist of that name.
+        c.uri == uri || (self.liked_uri.as_deref() == Some(uri) && c.name == "Liked Songs")
+    }
+
+    fn play_context(&mut self, uri: &str) {
+        if self.is_context(uri) && self.player.track.is_some() {
+            self.send(Command::TogglePlay);
+        } else {
+            self.send(Command::Play { context: uri.to_string(), track: None });
+        }
+    }
+
+    fn play_track(&mut self, track: &Track, context: Option<&str>) {
+        if self.pending.is_none() && self.is_current(&track.uri) && context.is_none_or(|c| self.is_context(c)) {
+            self.send(Command::TogglePlay);
+            return;
+        }
+        self.pending = Some((track.clone(), Instant::now()));
+        self.send(match context {
+            Some(c) => Command::Play { context: c.into(), track: Some(track.uri.clone()) },
+            None => Command::Play { context: track.uri.clone(), track: None },
+        });
+    }
+
+    fn toggle_like(&mut self, uri: &str) {
+        let liked = !self.liked.contains(uri);
+        if liked {
+            self.liked.insert(uri.to_string());
+        } else {
+            self.liked.remove(uri);
+        }
+        self.send(Command::SetLiked { uri: uri.to_string(), liked });
+    }
+
+    fn set_volume(&mut self, v: u8) {
+        let v = v.min(100);
+        if v != self.player.volume {
+            self.player.volume = v;
+            self.volume_hold = Some(Instant::now());
+            self.send(Command::SetVolume(v));
+        }
+    }
+
+    fn toggle_mute(&mut self) {
+        if self.player.volume > 0 {
+            self.muted_from = Some(self.player.volume);
+            self.set_volume(0);
+        } else {
+            let v = self.muted_from.take().unwrap_or(40);
+            self.set_volume(v);
+        }
+    }
+
+    fn seek(&mut self, ms: u64) {
+        self.seek_hold = Some((ms, Instant::now()));
+        self.send(Command::Seek(ms));
+    }
+
+    fn cycle_repeat(&mut self) {
+        self.player.repeat = match self.player.repeat {
+            Repeat::Off => Repeat::Context,
+            Repeat::Context => Repeat::Track,
+            Repeat::Track => Repeat::Off,
+        };
+        self.send(Command::SetRepeat(self.player.repeat));
+    }
+
+    fn toggle_shuffle(&mut self) {
+        self.player.shuffle = !self.player.shuffle;
+        self.send(Command::SetShuffle(self.player.shuffle));
+    }
+
+    fn toggle_panel(&mut self, p: Panel) {
+        self.panel = if self.panel == Some(p) { None } else { Some(p) };
+    }
+
+    // ───────────── search ─────────────
+
+    fn submit_search(&mut self, remember: bool) {
+        let q = self.search.text.trim().to_string();
+        self.search.edited = None;
+        if q.is_empty() {
+            self.search.submitted.clear();
+            self.search.results = None;
+            self.search.loading = false;
+            return;
+        }
+        if remember {
+            self.search.history.retain(|h| !h.eq_ignore_ascii_case(&q));
+            self.search.history.insert(0, q.clone());
+            self.search.history.truncate(12);
+            crate::store::save("searches", &self.search.history);
+        }
+        if q != self.search.submitted {
+            self.search.submitted = q.clone();
+            self.search.loading = true;
+            self.send(Command::Search(q));
+        }
+        if self.view != View::Search {
+            self.open(View::Search);
+        }
+    }
+
+    // ───────────── frame ─────────────
+
+    fn apply_style(&mut self, ctx: &egui::Context) {
+        let artwork = match (&self.settings.adaptive_accent, self.current().and_then(|t| t.cover.as_deref())) {
+            // Keep the old accent until the new artwork has loaded, then switch.
+            (true, Some(url)) => images::color(url).or(self.styled.map(|s| s.0.accent)),
+            _ => None,
+        };
+        self.theme = Theme::resolve(&self.settings, artwork);
+        let scale = self.settings.ui_scale.clamp(0.8, 1.4);
+        if self.styled == Some((self.theme, scale)) {
+            return;
+        }
+        self.styled = Some((self.theme, scale));
+        let t = &self.theme;
+        ctx.set_zoom_factor(scale);
+        ctx.style_mut(|s| {
+            let mut v = if t.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+            v.panel_fill = t.base;
+            v.window_fill = t.raised;
+            v.window_stroke = Stroke::new(1.0_f32, t.line);
+            v.window_corner_radius = CornerRadius::same(8);
+            v.menu_corner_radius = CornerRadius::same(8);
+            v.extreme_bg_color = t.hover;
+            v.override_text_color = Some(t.text);
+            v.selection.bg_fill = widgets::fade(t.accent, 0.35);
+            v.selection.stroke = Stroke::new(1.0_f32, t.text);
+            v.text_cursor.stroke = Stroke::new(1.5_f32, t.accent);
+            for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
+                // These colours only reach the scroll bars; everything else is painted by hand.
+                w.fg_stroke.color = t.sub;
+                w.bg_fill = t.hover;
+            }
+            v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(90) };
+            s.visuals = v;
+            s.spacing.scroll = egui::style::ScrollStyle {
+                bar_width: 9.0,
+                floating_width: 4.0,
+                dormant_handle_opacity: 0.25,
+                ..egui::style::ScrollStyle::floating()
+            };
+            s.interaction.tooltip_delay = 0.45;
+            s.interaction.selectable_labels = false;
+            s.animation_time = 0.12;
+        });
+    }
+
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        let typing = ctx.wants_keyboard_input();
+        let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        const CTRL: Modifiers = Modifiers::CTRL;
+        const ALT: Modifiers = Modifiers::ALT;
+
+        if pressed(CTRL, Key::K) || pressed(CTRL, Key::F) || (!typing && pressed(Modifiers::NONE, Key::Slash)) {
+            self.fullscreen = false;
+            ctx.memory_mut(|m| m.request_focus(shell::search_id()));
+        }
+        if pressed(CTRL, Key::Comma) {
+            self.open(View::Settings);
+        }
+        if pressed(ALT, Key::ArrowLeft) {
+            self.navigate(false);
+        }
+        if pressed(ALT, Key::ArrowRight) {
+            self.navigate(true);
+        }
+        let (extra1, extra2) =
+            ctx.input(|i| (i.pointer.button_pressed(PointerButton::Extra1), i.pointer.button_pressed(PointerButton::Extra2)));
+        if extra1 {
+            self.navigate(false);
+        }
+        if extra2 {
+            self.navigate(true);
+        }
+        if pressed(Modifiers::NONE, Key::F11) {
+            self.fullscreen = !self.fullscreen;
+        }
+        if typing {
+            return;
+        }
+        if pressed(Modifiers::NONE, Key::Escape) {
+            if self.menu.take().is_none() && !std::mem::take(&mut self.device_menu) {
+                self.fullscreen = false;
+            }
+        }
+        if pressed(CTRL, Key::ArrowRight) {
+            self.send(Command::Next);
+        }
+        if pressed(CTRL, Key::ArrowLeft) {
+            self.send(Command::Prev);
+        }
+        if pressed(CTRL, Key::ArrowUp) {
+            self.set_volume(self.player.volume.saturating_add(5));
+        }
+        if pressed(CTRL, Key::ArrowDown) {
+            self.set_volume(self.player.volume.saturating_sub(5));
+        }
+        if self.player.track.is_none() {
+            return;
+        }
+        // A focused button handles Space itself; it must not also toggle playback.
+        if pressed(Modifiers::NONE, Key::Space) {
+            ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
+            self.send(Command::TogglePlay);
+        }
+        if pressed(Modifiers::NONE, Key::ArrowRight) {
+            self.seek((self.position_ms() + 5000).min(self.player.duration_ms()));
+        }
+        if pressed(Modifiers::NONE, Key::ArrowLeft) {
+            self.seek(self.position_ms().saturating_sub(5000));
+        }
+        if pressed(Modifiers::NONE, Key::M) {
+            self.toggle_mute();
+        }
+        if pressed(Modifiers::NONE, Key::S) {
+            self.toggle_shuffle();
+        }
+        if pressed(Modifiers::NONE, Key::R) {
+            self.cycle_repeat();
+        }
+        if pressed(Modifiers::NONE, Key::Q) {
+            self.toggle_panel(Panel::Queue);
+        }
+        if pressed(Modifiers::NONE, Key::T) {
+            self.toggle_panel(Panel::Lyrics);
+        }
+        if pressed(Modifiers::NONE, Key::L) {
+            if let Some(uri) = self.current().map(|t| t.uri.clone()) {
+                self.toggle_like(&uri);
+            }
+        }
+    }
+
+    /// Resize handles for the borderless window.
+    fn window_edges(&self, ctx: &egui::Context) {
+        if self.settings.system_titlebar || ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+            return;
+        }
+        let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        let r = ctx.screen_rect();
+        let (e, corner) = (5.0, 14.0);
+        let (w, east) = (p.x < r.left() + e, p.x > r.right() - e);
+        let (n, s) = (p.y < r.top() + e, p.y > r.bottom() - e);
+        if !(w || east || n || s) {
+            return;
+        }
+        let (cw, ce) = (p.x < r.left() + corner, p.x > r.right() - corner);
+        let (cn, cs) = (p.y < r.top() + corner, p.y > r.bottom() - corner);
+        use ResizeDirection::*;
+        let (dir, cursor) = match (cn, cs, cw, ce) {
+            (true, _, true, _) => (NorthWest, CursorIcon::ResizeNwSe),
+            (true, _, _, true) => (NorthEast, CursorIcon::ResizeNeSw),
+            (_, true, true, _) => (SouthWest, CursorIcon::ResizeNeSw),
+            (_, true, _, true) => (SouthEast, CursorIcon::ResizeNwSe),
+            _ if n => (North, CursorIcon::ResizeVertical),
+            _ if s => (South, CursorIcon::ResizeVertical),
+            _ if w => (West, CursorIcon::ResizeHorizontal),
+            _ => (East, CursorIcon::ResizeHorizontal),
+        };
+        ctx.set_cursor_icon(cursor);
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+        }
+    }
+
+    fn layout(&mut self, ui: &mut Ui) {
+        let screen = ui.max_rect();
+        let t = self.theme;
+        ui.painter().rect_filled(screen, 0.0, t.base);
+
+        let bar = Rect::from_min_max(Pos2::new(screen.left(), screen.bottom() - PLAYER_BAR), screen.max);
+        let compact = self.settings.compact_sidebar || screen.width() < 940.0;
+        let side_w = if compact { 72.0 } else { 264.0 };
+        let sidebar = Rect::from_min_max(screen.min, Pos2::new(screen.left() + side_w, bar.top()));
+        let mut content = Rect::from_min_max(
+            Pos2::new(sidebar.right(), screen.top() + TOP_BAR),
+            Pos2::new(screen.right() - GAP, bar.top()),
+        );
+        // The panel floats over the content when there is no room beside it.
+        let mut panel = None;
+        if self.panel.is_some() {
+            let w = PANEL.min(content.width());
+            panel = Some(Rect::from_min_max(Pos2::new(content.right() - w, content.top()), content.max));
+            if content.width() - w - GAP >= 520.0 {
+                content.max.x -= w + GAP;
+            }
+        }
+
+        let mut region = |ui: &mut Ui, name: &str, rect: Rect, f: &mut dyn FnMut(&mut Self, &mut Ui)| {
+            let mut child = ui.new_child(UiBuilder::new().id_salt(name).max_rect(rect));
+            child.set_clip_rect(rect.intersect(ui.clip_rect()));
+            f(self, &mut child);
+        };
+        region(ui, "content", content, &mut |a, ui| {
+            ui.painter().rect_filled(content, 0.0, t.surface);
+            a.content(ui);
+            widgets::round_corners(ui.painter(), content, RADIUS, t.base);
+        });
+        if let Some(rect) = panel {
+            region(ui, "panel", rect, &mut |a, ui| {
+                // Swallow clicks so they do not reach content underneath.
+                ui.interact(rect, ui.id().with("bg"), egui::Sense::click_and_drag());
+                ui.painter().rect_filled(rect, 0.0, t.surface);
+                a.side_panel(ui);
+                widgets::round_corners(ui.painter(), rect, RADIUS, t.base);
+            });
+        }
+        region(ui, "sidebar", sidebar, &mut |a, ui| a.sidebar(ui, compact));
+        let top = Rect::from_min_max(Pos2::new(sidebar.right(), screen.top()), Pos2::new(screen.right(), content.top()));
+        region(ui, "top", top, &mut |a, ui| a.top_bar(ui));
+        region(ui, "player", bar, &mut |a, ui| a.player_bar(ui));
+    }
+
+    fn content(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        let t = self.theme;
+        if let Some(e) = self.engine_error.clone().filter(|_| self.view != View::Settings) {
+            widgets::message(ui, rect.center(), egui_phosphor::regular::SPEAKER_SLASH, "The audio engine is not running", &e, &t);
+            let at = rect.center() + Vec2::new(52.0, 76.0);
+            if widgets::button(ui, at, "Try again", true, &t).clicked() {
+                self.engine_error = None;
+                self.send(Command::RestartEngine(Box::new(self.settings.clone())));
+            }
+            return;
+        }
+        let waited = self.started.elapsed() > Duration::from_secs(4);
+        if self.player.connected && !self.player.logged_in && waited && self.view != View::Settings {
+            self.pairing(ui);
+            return;
+        }
+        match self.view.clone() {
+            View::Home => self.home(ui),
+            View::Search => self.search_view(ui),
+            View::Page(uri) => self.page(ui, &uri),
+            View::Settings => self.settings_view(ui),
+        }
+    }
+
+    fn frame(&mut self, ctx: &egui::Context) {
+        while let Ok(ev) = self.events.try_recv() {
+            self.on_event(ctx, ev);
+        }
+        self.apply_style(ctx);
+        self.animate = false;
+        self.window_edges(ctx);
+        self.shortcuts(ctx);
+
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+            // Slides up over the rest; the rest is skipped entirely once covered.
+            let open = ctx.animate_bool_with_time(egui::Id::new("fullscreen"), self.fullscreen, 0.16);
+            if open < 1.0 {
+                self.layout(ui);
+            }
+            if open > 0.0 {
+                self.now_playing(ui, open);
+            }
+        });
+        self.show_menu(ctx);
+        self.show_toasts(ctx);
+
+        if self.search.edited.is_some_and(|t| t.elapsed() > Duration::from_millis(280)) {
+            self.submit_search(false);
+        }
+        if self.unsaved.is_some_and(|t| t.elapsed() > Duration::from_millis(500)) {
+            self.unsaved = None;
+            self.settings.save();
+        }
+        self.schedule(ctx);
+    }
+
+    /// Ask for the next frame only as soon as something will actually have changed.
+    fn schedule(&mut self, ctx: &egui::Context) {
+        let mut next = None;
+        let mut within = |ms: u64| next = Some(next.map_or(ms, |n: u64| n.min(ms)));
+        if !ctx.input(|i| i.viewport().minimized.unwrap_or(false)) {
+            if self.player.status == Status::Playing {
+                within(250);
+            }
+            if self.animate {
+                within(33);
+            }
+        }
+        if self.unsaved.is_some() || self.search.edited.is_some() || self.pending.is_some() {
+            within(150);
+        }
+        if !self.toasts.is_empty() {
+            within(100);
+        }
+        if self.started.elapsed() < Duration::from_secs(5) {
+            within(500);
+        }
+        if let Some(ms) = next {
+            ctx.request_repaint_after(Duration::from_millis(ms));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.frame(ctx);
+        let v = ctx.input(|i| i.viewport().clone());
+        if v.maximized != Some(true) && v.minimized != Some(true) {
+            if let Some(r) = v.inner_rect {
+                self.settings.window = Some([r.width(), r.height()]);
+            }
+        }
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        self.theme.base.to_normalized_gamma_f32()
+    }
+
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.settings.volume = self.player.volume;
+        self.settings.save();
+        self.send(Command::Shutdown);
+    }
+}

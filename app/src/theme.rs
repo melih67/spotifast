@@ -1,205 +1,191 @@
-use eframe::egui::Color32;
+use eframe::egui::{Color32, ecolor::Hsva};
 
 use crate::model::Settings;
 
-#[derive(Clone, Copy, Debug)]
+/// Colour tokens. Every colour in the UI comes from here or from artwork.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     pub id: &'static str,
     pub name: &'static str,
-    pub description: &'static str,
     pub dark: bool,
-    pub bg: Color32,
-    pub sidebar: Color32,
-    pub panel: Color32,
-    pub card: Color32,
-    pub card_hover: Color32,
+    /// Window backdrop: sidebar, title bar, player bar
+    pub base: Color32,
+    /// The content surface
+    pub surface: Color32,
+    /// Cards, inputs, menus
+    pub raised: Color32,
+    /// Hovered or selected surfaces
+    pub hover: Color32,
+    /// Hairlines and empty slider tracks
+    pub line: Color32,
     pub text: Color32,
-    pub muted: Color32,
+    /// Secondary text
+    pub sub: Color32,
+    /// Tertiary text and disabled icons
+    pub faint: Color32,
     pub accent: Color32,
-    pub accent_text: Color32,
-    pub divider: Color32,
-    pub input: Color32,
+    pub on_accent: Color32,
     pub danger: Color32,
-    pub shadow: Color32,
 }
 
 const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
+#[allow(clippy::too_many_arguments)]
+const fn dark(
+    id: &'static str, name: &'static str,
+    base: u32, surface: u32, raised: u32, hover: u32, line: u32,
+    text: u32, sub: u32, faint: u32, accent: u32, on_accent: u32,
+) -> Theme {
+    Theme {
+        id, name, dark: true,
+        base: rgb(base), surface: rgb(surface), raised: rgb(raised), hover: rgb(hover), line: rgb(line),
+        text: rgb(text), sub: rgb(sub), faint: rgb(faint), accent: rgb(accent), on_accent: rgb(on_accent),
+        danger: rgb(0xff6476),
+    }
+}
+
 pub const PRESETS: &[Theme] = &[
-    Theme {
-        id: "spotify",
-        name: "Spotify Green",
-        description: "The classic dark look with signature green.",
-        dark: true,
-        bg: rgb(0x121212),
-        sidebar: rgb(0x080808),
-        panel: rgb(0x181818),
-        card: rgb(0x1d1d1d),
-        card_hover: rgb(0x2a2a2a),
-        text: rgb(0xffffff),
-        muted: rgb(0xb3b3b3),
-        accent: rgb(0x1db954),
-        accent_text: rgb(0x03170a),
-        divider: rgb(0x2b2b2b),
-        input: rgb(0x242424),
-        danger: rgb(0xf15e6d),
-        shadow: rgb(0x000000),
-    },
-    Theme {
-        id: "midnight",
-        name: "Midnight Violet",
-        description: "Deep indigo with an electric violet accent.",
-        dark: true,
-        bg: rgb(0x0b1020),
-        sidebar: rgb(0x070b16),
-        panel: rgb(0x111a33),
-        card: rgb(0x16223f),
-        card_hover: rgb(0x1f2e54),
-        text: rgb(0xeaf0ff),
-        muted: rgb(0x8fa0c2),
-        accent: rgb(0x7c5cff),
-        accent_text: rgb(0xffffff),
-        divider: rgb(0x243458),
-        input: rgb(0x15203a),
-        danger: rgb(0xff6b81),
-        shadow: rgb(0x03060d),
-    },
-    Theme {
-        id: "amoled",
-        name: "AMOLED Black",
-        description: "Pitch black panels, minimum glow, maximum contrast.",
-        dark: true,
-        bg: rgb(0x000000),
-        sidebar: rgb(0x000000),
-        panel: rgb(0x0a0a0a),
-        card: rgb(0x101010),
-        card_hover: rgb(0x1d1d1d),
-        text: rgb(0xffffff),
-        muted: rgb(0x969696),
-        accent: rgb(0x1ed760),
-        accent_text: rgb(0x001a08),
-        divider: rgb(0x1f1f1f),
-        input: rgb(0x141414),
-        danger: rgb(0xff4d6d),
-        shadow: rgb(0x000000),
-    },
-    Theme {
-        id: "ember",
-        name: "Ember",
-        description: "Warm charcoal with a sunset amber accent.",
-        dark: true,
-        bg: rgb(0x140f0c),
-        sidebar: rgb(0x0e0a08),
-        panel: rgb(0x1d1511),
-        card: rgb(0x271b15),
-        card_hover: rgb(0x37251c),
-        text: rgb(0xfff3e8),
-        muted: rgb(0xbfa592),
-        accent: rgb(0xff8a2a),
-        accent_text: rgb(0x1a0d02),
-        divider: rgb(0x3b2a20),
-        input: rgb(0x2a1d16),
-        danger: rgb(0xff5d5d),
-        shadow: rgb(0x080504),
-    },
-    Theme {
-        id: "ocean",
-        name: "Deep Ocean",
-        description: "Cold abyss blues with a cyan glow.",
-        dark: true,
-        bg: rgb(0x071318),
-        sidebar: rgb(0x051015),
-        panel: rgb(0x0b1d24),
-        card: rgb(0x102830),
-        card_hover: rgb(0x173a45),
-        text: rgb(0xe6faff),
-        muted: rgb(0x87aeb8),
-        accent: rgb(0x22d3ee),
-        accent_text: rgb(0x03161a),
-        divider: rgb(0x1d3d47),
-        input: rgb(0x10272f),
-        danger: rgb(0xff6b81),
-        shadow: rgb(0x020709),
-    },
-    Theme {
-        id: "rose",
-        name: "Neon Rose",
-        description: "Moody plum with a hot pink accent.",
-        dark: true,
-        bg: rgb(0x170b12),
-        sidebar: rgb(0x11070d),
-        panel: rgb(0x21101a),
-        card: rgb(0x2b1622),
-        card_hover: rgb(0x3b1f30),
-        text: rgb(0xffeff6),
-        muted: rgb(0xc39aae),
-        accent: rgb(0xff4d8d),
-        accent_text: rgb(0x1a0310),
-        divider: rgb(0x3f2334),
-        input: rgb(0x2b1724),
-        danger: rgb(0xff6b6b),
-        shadow: rgb(0x070305),
-    },
+    dark("spotify", "Evergreen", 0x090a0a, 0x121413, 0x1c1f1e, 0x282c2a, 0x2a2e2c, 0xf4f6f5, 0xa5ada9, 0x6b7370, 0x1ed760, 0x04140a),
+    dark("midnight", "Midnight", 0x070912, 0x0f1220, 0x191d30, 0x252b45, 0x262c46, 0xeef1fc, 0x9ca6c6, 0x626c8f, 0x8f80ff, 0x0c0726),
+    dark("graphite", "Graphite", 0x0e0e0f, 0x171718, 0x222224, 0x2f2f32, 0x303033, 0xf5f5f6, 0xa8a8ad, 0x6f6f75, 0xf0f0f2, 0x121214),
+    dark("amoled", "Pitch Black", 0x000000, 0x050505, 0x131313, 0x202020, 0x202020, 0xffffff, 0x9d9d9d, 0x626262, 0x1ed760, 0x04140a),
+    dark("ember", "Ember", 0x0c0907, 0x16110d, 0x221a15, 0x32261d, 0x31261e, 0xf9f2ea, 0xb8a798, 0x7d6e61, 0xff9544, 0x1e0e02),
+    dark("ocean", "Deep Ocean", 0x050c0f, 0x0a1519, 0x132229, 0x1d323b, 0x1d3038, 0xe9f6f9, 0x93adb6, 0x5b727b, 0x2fcbe8, 0x021519),
+    dark("rose", "Rosewood", 0x0e080b, 0x180f14, 0x25181f, 0x36232d, 0x33222b, 0xfbeff4, 0xbba0ad, 0x7e6673, 0xff6398, 0x210510),
     Theme {
         id: "light",
-        name: "Paper White",
-        description: "A clean light theme for bright rooms.",
+        name: "Paper",
         dark: false,
-        bg: rgb(0xf4f4f6),
-        sidebar: rgb(0xe9e9ed),
-        panel: rgb(0xffffff),
-        card: rgb(0xffffff),
-        card_hover: rgb(0xf0f0f4),
-        text: rgb(0x141416),
-        muted: rgb(0x686873),
-        accent: rgb(0x128a43),
-        accent_text: rgb(0xffffff),
-        divider: rgb(0xdadade),
-        input: rgb(0xececef),
-        danger: rgb(0xd3334a),
-        shadow: rgb(0x000000),
+        base: rgb(0xeceef1),
+        surface: rgb(0xffffff),
+        raised: rgb(0xf1f3f5),
+        hover: rgb(0xe4e7eb),
+        line: rgb(0xdfe2e7),
+        text: rgb(0x15171b),
+        sub: rgb(0x5a606b),
+        faint: rgb(0x9299a4),
+        accent: rgb(0x0f8a45),
+        on_accent: rgb(0xffffff),
+        danger: rgb(0xcf2f46),
     },
 ];
 
-pub fn preset(id: &str) -> Theme {
-    PRESETS
-        .iter()
-        .copied()
-        .find(|t| t.id == id)
-        .unwrap_or(PRESETS[0])
-}
-
 pub fn parse_hex(input: &str) -> Option<Color32> {
     let s = input.trim().trim_start_matches('#');
-    if s.len() != 6 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let v = u32::from_str_radix(s, 16).ok()?;
-    Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+    u32::from_str_radix(s, 16).ok().map(rgb)
 }
 
 pub fn to_hex(c: Color32) -> String {
     format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
 }
 
+/// Relative luminance (WCAG).
 fn luminance(c: Color32) -> f32 {
-    (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32) / 255.0
+    let lin = |v: u8| {
+        let v = v as f32 / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
 }
 
-/// Resolve a theme preset plus the user's custom accent override.
-pub fn resolve(settings: &Settings) -> Theme {
-    let mut t = preset(&settings.theme);
-    if let Some(hex) = settings.custom_accent.as_deref() {
-        if let Some(accent) = parse_hex(hex) {
-            t.accent = accent;
-            t.accent_text = if luminance(accent) > 0.62 {
-                Color32::from_rgb(0x0c, 0x0c, 0x0c)
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t.clamp(0.0, 1.0)).round() as u8;
+    Color32::from_rgba_premultiplied(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()), f(a.a(), b.a()))
+}
+
+impl Theme {
+    /// The user's preset with their accent, or one taken from artwork, applied.
+    pub fn resolve(settings: &Settings, artwork: Option<Color32>) -> Self {
+        let mut t = PRESETS.iter().copied().find(|t| t.id == settings.theme).unwrap_or(PRESETS[0]);
+        let custom = settings.custom_accent.as_deref().and_then(parse_hex);
+        match artwork.filter(|_| settings.adaptive_accent) {
+            Some(c) => t.set_accent(t.legible(c)),
+            None => {
+                if let Some(c) = custom {
+                    t.set_accent(c);
+                }
+            }
+        }
+        t
+    }
+
+    fn set_accent(&mut self, c: Color32) {
+        self.accent = c;
+        let (black, white) = (rgb(0x0c0d0e), Color32::WHITE);
+        self.on_accent = if contrast(c, black) >= contrast(c, white) { black } else { white };
+    }
+
+    /// Shift an artwork colour until it reads clearly on this theme's surface.
+    fn legible(&self, c: Color32) -> Color32 {
+        let mut h = Hsva::from(c);
+        for _ in 0..24 {
+            let c = Color32::from(h);
+            if contrast(c, self.surface) >= 5.0 {
+                return c;
+            }
+            if self.dark {
+                if h.v < 1.0 { h.v = (h.v + 0.06).min(1.0) } else { h.s = (h.s - 0.06).max(0.0) }
             } else {
-                Color32::from_rgb(0xff, 0xff, 0xff)
-            };
+                h.v = (h.v - 0.06).max(0.0);
+            }
+        }
+        self.text
+    }
+
+    /// Backdrop colour for a page header, derived from its artwork.
+    pub fn wash(&self, artwork: Color32) -> Color32 {
+        let mut h = Hsva::from(artwork);
+        if self.dark {
+            // Values are in linear light: these are roughly 32% and 48% in sRGB terms.
+            h.v = h.v.clamp(0.08, 0.2);
+            h.s = h.s.min(0.9);
+        } else {
+            h.v = 0.86;
+            h.s = h.s.min(0.4);
+        }
+        h.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_are_readable() {
+        for t in PRESETS {
+            for bg in [t.base, t.surface, t.raised] {
+                assert!(contrast(t.text, bg) >= 10.0, "{} text", t.id);
+                assert!(contrast(t.sub, bg) >= 4.5, "{} sub {}", t.id, contrast(t.sub, bg));
+            }
+            assert!(contrast(t.on_accent, t.accent) >= 4.4, "{} accent {}", t.id, contrast(t.on_accent, t.accent));
         }
     }
-    t
+
+    #[test]
+    fn artwork_accents_stay_legible() {
+        for t in PRESETS {
+            for c in [0x000000, 0x101040, 0x7f0000, 0xffffff, 0x00ff00, 0x555555] {
+                assert!(contrast(t.legible(rgb(c)), t.surface) >= 4.5, "{} {c:06x}", t.id);
+            }
+        }
+    }
+
+    #[test]
+    fn hex() {
+        assert_eq!(parse_hex("#1DB954"), Some(rgb(0x1db954)));
+        assert_eq!(to_hex(rgb(0x1db954)), "#1DB954");
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("+12345"), None);
+    }
 }

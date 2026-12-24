@@ -1,15 +1,19 @@
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
 
 /// Persistent user settings, stored at ~/.config/spotifast/settings.json
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// Theme preset id (see theme::PRESETS)
     pub theme: String,
     /// Optional accent override in "#RRGGBB" form
     pub custom_accent: Option<String>,
-    /// UI zoom factor (0.8 .. 1.3)
+    /// Take the accent colour from the current track's artwork
+    pub adaptive_accent: bool,
+    /// UI zoom factor (0.8 .. 1.4)
     pub ui_scale: f32,
     /// Initial volume passed to Soloist (0-100)
     pub volume: u8,
@@ -17,8 +21,20 @@ pub struct Settings {
     pub normalization: String,
     /// Spotify Connect device name
     pub device_name: String,
+    /// PipeWire node name of the output device, None = follow the system default
+    pub audio_device: Option<String>,
+    /// Ask PipeWire for exclusive access to the output device
+    pub exclusive_audio: bool,
     /// Show the quality pill in the player bar
     pub show_quality: bool,
+    /// Use the window manager's title bar instead of the integrated one
+    pub system_titlebar: bool,
+    /// Collapse the sidebar to artwork only
+    pub compact_sidebar: bool,
+    /// Tighter track rows
+    pub compact_rows: bool,
+    /// Last window size in points
+    pub window: Option<[f32; 2]>,
 }
 
 impl Default for Settings {
@@ -26,21 +42,25 @@ impl Default for Settings {
         Self {
             theme: "spotify".into(),
             custom_accent: None,
+            adaptive_accent: false,
             ui_scale: 1.0,
             volume: 70,
             normalization: "auto".into(),
             device_name: "Spotifast".into(),
+            audio_device: None,
+            exclusive_audio: false,
             show_quality: true,
+            system_titlebar: false,
+            compact_sidebar: false,
+            compact_rows: false,
+            window: None,
         }
     }
 }
 
 impl Settings {
     pub fn path() -> PathBuf {
-        dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("spotifast")
-            .join("settings.json")
+        crate::store::config_dir().join("settings.json")
     }
 
     pub fn load() -> Self {
@@ -51,158 +71,234 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let p = Self::path();
-        if let Some(parent) = p.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if let Ok(data) = serde_json::to_vec_pretty(self) {
-            let _ = std::fs::write(p, data);
+            if let Err(e) = crate::store::write_atomic(&Self::path(), &data) {
+                log::warn!("could not save settings: {e}");
+            }
         }
     }
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct NowPlaying {
+/// A named reference to another Spotify entity (artist, album, ...).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Link {
     pub uri: String,
-    pub title: String,
-    pub artists: String,
-    pub album: Option<String>,
-    pub cover_url: Option<String>,
-    pub duration_ms: u64,
+    pub name: String,
 }
 
-#[derive(Clone, Debug)]
-pub struct PlayerSnapshot {
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    pub uri: String,
+    pub title: String,
+    pub artists: Vec<Link>,
+    pub album: Link,
+    pub cover: Option<String>,
+    pub duration_ms: u64,
+    pub explicit: bool,
+    /// Unix seconds, 0 when unknown
+    #[serde(default)]
+    pub added_at: i64,
+}
+
+impl Track {
+    pub fn artist_line(&self) -> String {
+        self.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ")
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Kind {
+    #[default]
+    Playlist,
+    Liked,
+    Album,
+    Artist,
+}
+
+impl Kind {
+    pub fn of(uri: &str) -> Option<Self> {
+        let mut parts = uri.split(':').skip(1);
+        match parts.next()? {
+            "playlist" => Some(Kind::Playlist),
+            "album" => Some(Kind::Album),
+            "artist" => Some(Kind::Artist),
+            "user" if uri.ends_with(":collection") => Some(Kind::Liked),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Playlist | Kind::Liked => "Playlist",
+            Kind::Album => "Album",
+            Kind::Artist => "Artist",
+        }
+    }
+}
+
+/// Anything shown as a cover plus two lines of text: a playlist, album or artist.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    pub uri: String,
+    pub kind: Kind,
+    pub name: String,
+    pub subtitle: String,
+    pub cover: Option<String>,
+    /// Number of tracks when known
+    #[serde(default)]
+    pub count: u32,
+}
+
+/// The user's saved playlists, albums and artists.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Library {
+    pub username: String,
+    pub display_name: String,
+    pub avatar: Option<String>,
+    pub playlists: Vec<Card>,
+    pub albums: Vec<Card>,
+    pub artists: Vec<Card>,
+}
+
+/// A full playlist, album or artist page.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Page {
+    pub uri: String,
+    pub kind: Kind,
+    pub name: String,
+    pub description: String,
+    /// Playlist owner, or the album's artists
+    pub by: Vec<Link>,
+    pub cover: Option<String>,
+    /// Release year for albums
+    pub year: Option<i32>,
+    pub tracks: Vec<Track>,
+    /// Discography, artists only
+    #[serde(default)]
+    pub releases: Vec<Release>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Release {
+    pub card: Card,
+    pub year: i32,
+    /// "Album", "Single", "EP" or "Compilation"
+    pub group: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchResults {
+    pub query: String,
+    pub top: Option<Card>,
+    pub tracks: Vec<Track>,
+    pub artists: Vec<Card>,
+    pub albums: Vec<Card>,
+    pub playlists: Vec<Card>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lyrics {
+    pub synced: bool,
+    /// (start in ms, line)
+    pub lines: Vec<(u64, String)>,
+    pub provider: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct QueueEntry {
+    pub uid: String,
+    /// context | queue | autoplay
+    pub source: String,
+    pub track: Track,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AudioDevice {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Repeat {
+    #[default]
+    Off,
+    Context,
+    Track,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    Idle,
+    Playing,
+    Paused,
+    Buffering,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Player {
+    /// Whether the WebSocket to Soloist is up
+    pub connected: bool,
     pub logged_in: bool,
     pub is_active: bool,
-    pub device_name: String,
-    /// idle | playing | paused | buffering
-    pub status: String,
-    pub track: Option<NowPlaying>,
-    pub context_name: Option<String>,
+    pub status: Status,
+    pub track: Option<Track>,
+    pub context: Option<Link>,
     pub position_ms: u64,
     pub timestamp_ms: i64,
     pub speed: f64,
     pub volume: u8,
     pub shuffle: bool,
-    /// off | context | track
-    pub repeat: String,
+    pub repeat: Repeat,
     pub quality_tier: String,
-    pub source_bit_depth: Option<u8>,
+    pub bit_depth: Option<u8>,
 }
 
-impl Default for PlayerSnapshot {
-    fn default() -> Self {
-        Self {
-            logged_in: false,
-            is_active: false,
-            device_name: "Spotifast".into(),
-            status: "idle".into(),
-            track: None,
-            context_name: None,
-            position_ms: 0,
-            timestamp_ms: 0,
-            speed: 0.0,
-            volume: 70,
-            shuffle: false,
-            repeat: "off".into(),
-            quality_tier: "unknown".into(),
-            source_bit_depth: None,
-        }
-    }
-}
-
-impl PlayerSnapshot {
+impl Player {
     pub fn is_playing(&self) -> bool {
-        self.status == "playing"
+        matches!(self.status, Status::Playing | Status::Buffering)
     }
 
-    /// Interpolate playback position locally from Soloist's position anchor.
+    pub fn duration_ms(&self) -> u64 {
+        self.track.as_ref().map(|t| t.duration_ms).unwrap_or(0)
+    }
+
+    /// Interpolate the playback position from Soloist's last position anchor.
     pub fn live_position_ms(&self) -> u64 {
-        let dur = self.track.as_ref().map(|t| t.duration_ms).unwrap_or(0);
-        if self.timestamp_ms <= 0 {
-            return self.position_ms.min(dur.max(self.position_ms));
+        let mut pos = self.position_ms as f64;
+        if self.timestamp_ms > 0 && self.status == Status::Playing {
+            let elapsed = (chrono::Utc::now().timestamp_millis() - self.timestamp_ms).max(0);
+            pos += elapsed as f64 * self.speed.max(0.0);
         }
-        let now = chrono::Utc::now().timestamp_millis();
-        let delta = (now - self.timestamp_ms).max(0) as f64 * self.speed.max(0.0);
-        let pos = self.position_ms as f64 + delta;
-        if dur > 0 {
-            pos.clamp(0.0, dur as f64) as u64
-        } else {
-            pos.max(0.0) as u64
+        match self.duration_ms() {
+            0 => pos as u64,
+            dur => (pos as u64).min(dur),
         }
     }
 
-    pub fn quality_label(&self) -> String {
-        match self.quality_tier.as_str() {
-            "lossless" => match self.source_bit_depth {
-                Some(d) => format!("Lossless · {d}-bit"),
-                None => "Lossless".into(),
-            },
-            "very_high" => "Very high · 320 kbps".into(),
-            "high" => "High · 160 kbps".into(),
-            "normal" => "Normal · 96 kbps".into(),
-            "low" => "Low".into(),
-            _ => "—".into(),
-        }
+    pub fn is_lossless(&self) -> bool {
+        self.quality_tier == "lossless"
     }
 
+    /// Short label for the quality pill; empty when unknown.
     pub fn quality_short(&self) -> String {
-        match self.quality_tier.as_str() {
-            "lossless" => match self.source_bit_depth {
-                Some(d) => format!("FLAC · {d}-bit"),
-                None => "LOSSLESS".into(),
-            },
-            "very_high" => "320 kbps".into(),
-            "high" => "160 kbps".into(),
-            "normal" => "96 kbps".into(),
-            "low" => "Low".into(),
-            _ => "".into(),
+        match (self.quality_tier.as_str(), self.bit_depth) {
+            ("lossless", Some(d)) => format!("Lossless {d}-bit"),
+            ("lossless", None) => "Lossless".into(),
+            ("very_high", _) => "320 kbps".into(),
+            ("high", _) => "160 kbps".into(),
+            ("normal", _) => "96 kbps".into(),
+            ("low", _) => "Low".into(),
+            _ => String::new(),
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TrackItem {
-    pub uri: String,
-    pub title: String,
-    pub artists: String,
-    pub album: String,
-    pub cover_url: Option<String>,
-    pub duration_ms: u32,
-    pub explicit: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PlaylistSummary {
-    pub uri: String,
-    pub name: String,
-    pub description: String,
-    pub track_count: u32,
-    pub cover_url: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PlaylistData {
-    pub uri: String,
-    pub name: String,
-    pub description: String,
-    pub cover_url: Option<String>,
-    pub tracks: Vec<TrackItem>,
-    pub is_liked: bool,
-    pub owner: String,
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct QueueEntry {
-    pub uri: String,
-    pub title: String,
-    pub artists: String,
-    pub cover_url: Option<String>,
-}
-
+#[derive(Clone, Debug)]
 pub enum Command {
-    PlayUri(String),
+    /// Play a context, optionally starting at one of its tracks.
+    Play { context: String, track: Option<String> },
+    TogglePlay,
     Pause,
     Resume,
     Next,
@@ -210,22 +306,41 @@ pub enum Command {
     Seek(u64),
     SetVolume(u8),
     SetShuffle(bool),
-    SetRepeat(String),
-    AddToQueue(String),
-    Activate,
-    GetQueue,
+    /// Start a context with shuffle switched on.
+    PlayShuffled(String),
+    SetRepeat(Repeat),
+    AddToQueue(Vec<String>),
+    /// Skip ahead to an entry of the current queue.
+    SkipTo { uri: String, uid: String },
+    PlayRadio(String),
+    SetLiked { uri: String, liked: bool },
     ReloadLibrary,
-    LoadPlaylist { uri: String, liked: bool },
+    LoadPage(String),
+    LoadLyrics(String),
+    LoadRecent,
+    LoadDevices,
     Search(String),
     Login,
+    /// Restart Soloist with new audio settings, resuming where playback was.
+    RestartEngine(Box<Settings>),
     Shutdown,
 }
 
 pub enum Event {
-    Player(PlayerSnapshot),
+    Player(Player),
     Queue(Vec<QueueEntry>),
-    Library { playlists: Vec<PlaylistSummary>, username: String },
-    Playlist(PlaylistData),
-    SearchResults { query: String, tracks: Vec<TrackItem> },
+    Library(Arc<Library>),
+    Page(Arc<Page>),
+    PageFailed { uri: String, error: String },
+    Search(SearchResults),
+    Lyrics { uri: String, lyrics: Option<Lyrics> },
+    Recent(Vec<Card>),
+    Devices(Vec<AudioDevice>),
+    /// Metadata session state: None while healthy, otherwise why it is unavailable.
+    Session(Option<String>),
+    EngineError(String),
+    Raise,
+    /// A URI, link or view name handed over by a second launch
+    Open(String),
     Toast { text: String, error: bool },
 }
