@@ -140,13 +140,11 @@ impl App {
         // Brand
         let mark = Rect::from_center_size(
             Pos2::new(if compact { rect.center().x } else { rect.left() + 33.0 }, rect.top() + TOP_BAR * 0.5),
-            Vec2::splat(30.0),
+            Vec2::splat(32.0),
         );
-        p.rect_filled(mark, rounding(9.0), t.accent);
-        for (i, h) in [8.0f32, 15.0, 11.0].into_iter().enumerate() {
-            let c = mark.center() + Vec2::new((i as f32 - 1.0) * 5.5, 0.0);
-            p.rect_filled(Rect::from_center_size(c, Vec2::new(3.0, h)), rounding(1.5), t.on_accent);
-        }
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        p.image(self.logo[0].id(), mark, uv, t.accent);
+        p.image(self.logo[1].id(), mark, uv, t.on_accent);
         if !compact {
             line("Spotifast", 17.0, Display, t.text).left(&p, Pos2::new(mark.right() + 11.0, mark.center().y));
         }
@@ -237,7 +235,7 @@ impl App {
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("library").max_rect(area));
         ui.set_clip_rect(area);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ScrollArea::vertical().id_salt(("library", tab)).auto_shrink([false, false]).show_rows(
+        ScrollArea::vertical().id_salt(("library", tab)).auto_shrink([false, false]).drag_to_scroll(false).show_rows(
             &mut ui,
             row_h,
             cards.len(),
@@ -540,7 +538,7 @@ impl App {
         let t = self.theme;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let queue = self.queue.clone();
-        ScrollArea::vertical().id_salt("queue").auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("queue").auto_shrink([false, false]).drag_to_scroll(false).show(ui, |ui| {
             let heading = |ui: &mut Ui, label: &str| {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
                 line(label, 13.0, Semi, t.text)

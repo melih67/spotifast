@@ -133,7 +133,7 @@ impl App {
         let moved = self.list_keys(ui, &page, visible);
 
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let out = ScrollArea::vertical().id_salt(("page", uri)).auto_shrink([false, false]).show_viewport(ui, |ui, view| {
+        let out = ScrollArea::vertical().id_salt(("page", uri)).auto_shrink([false, false]).drag_to_scroll(false).show_viewport(ui, |ui, view| {
             ui.set_height(total);
             let origin = ui.min_rect().min;
             let w = rect.width();

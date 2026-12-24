@@ -13,7 +13,7 @@ const ACCENTS: [u32; 8] = [0x1ed760, 0x2fcbe8, 0x5b8cff, 0x8f80ff, 0xff6398, 0xf
 const NORMALIZATION: [(&str, &str); 5] =
     [("auto", "Auto"), ("off", "Off"), ("quiet", "Quiet"), ("normal", "Normal"), ("loud", "Loud")];
 
-const SHORTCUTS: [(&str, &str); 14] = [
+const SHORTCUTS: [(&str, &str); 16] = [
     ("Space", "Play or pause"),
     ("Ctrl K", "Search"),
     ("Ctrl →  /  Ctrl ←", "Next / previous song"),
@@ -26,6 +26,8 @@ const SHORTCUTS: [(&str, &str); 14] = [
     ("Q", "Queue"),
     ("T", "Lyrics"),
     ("F11", "Now Playing"),
+    ("V", "Next visual"),
+    ("↑  /  ↓  /  Enter", "Choose and play a song"),
     ("Alt ←  /  Alt →", "Back / forward"),
     ("Ctrl ,", "Settings"),
 ];
@@ -78,7 +80,7 @@ impl App {
         let t = self.theme;
         let before = self.settings.clone();
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).drag_to_scroll(false).show(ui, |ui| {
             let full = ui.max_rect();
             let width = (full.width() - 56.0).min(800.0);
             let g = Group { left: full.center().x - width * 0.5, width, theme: t };

@@ -6,6 +6,7 @@ mod ipc;
 mod model;
 mod mpris;
 mod soloist;
+mod spectrum;
 mod store;
 mod theme;
 mod ui;
@@ -94,6 +95,7 @@ fn main() -> eframe::Result<()> {
             let ctx = cc.egui_ctx.clone();
             let events = engine::Events::new(tx, move || ctx.request_repaint());
             images::init(&handle, cc.egui_ctx.clone());
+            spectrum::init(&handle);
             let (cmd, engine) = engine::spawn(&handle, settings.clone(), events.clone());
             let _ = done_tx.send(engine);
             if let Some(target) = open {

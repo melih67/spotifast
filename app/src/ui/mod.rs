@@ -7,6 +7,7 @@ mod settings;
 mod shell;
 mod text;
 mod tracks;
+mod visuals;
 mod widgets;
 
 use std::collections::{HashMap, HashSet};
@@ -23,7 +24,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::images;
 use crate::model::{
     AudioDevice, Card, Command, Event, Kind, Library, Lyrics, Page, Player, QueueEntry, Repeat, SearchResults,
-    Settings, Status, Track,
+    Settings, Status, Track, Visual,
 };
 use crate::theme::Theme;
 
@@ -101,6 +102,8 @@ struct Toast {
 }
 
 pub struct App {
+    /// Tile and mark of the logo as white masks, tinted when drawn
+    logo: [egui::TextureHandle; 2],
     settings: Settings,
     /// Audio settings Soloist is currently running with
     applied: Settings,
@@ -142,6 +145,9 @@ pub struct App {
     library_filter: String,
     panel: Option<Panel>,
     fullscreen: bool,
+    visuals: visuals::Visuals,
+    /// Last pointer movement over a visual; the controls hide after a while without any
+    pointer_moved: Instant,
     expanded_shelves: HashSet<String>,
     artist_tab: usize,
     home_tint: Option<Color32>,
@@ -166,7 +172,17 @@ impl App {
     ) -> Self {
         text::install(&cc.egui_ctx, false);
         let theme = Theme::resolve(&settings, None);
+        let mask = |name: &str, png: &[u8]| {
+            let img = image::load_from_memory(png).expect("bundled image").into_rgba8();
+            let size = [img.width() as usize, img.height() as usize];
+            let img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+            cc.egui_ctx.load_texture(name, img, egui::TextureOptions::LINEAR)
+        };
         Self {
+            logo: [
+                mask("logo-tile", include_bytes!("../../assets/logo-tile.png")),
+                mask("logo-mark", include_bytes!("../../assets/logo-mark.png")),
+            ],
             accent_input: settings.custom_accent.clone().unwrap_or_default(),
             applied: settings.clone(),
             player: Player { volume: settings.volume, ..Default::default() },
@@ -202,6 +218,8 @@ impl App {
             library_filter: String::new(),
             panel: None,
             fullscreen: false,
+            visuals: Default::default(),
+            pointer_moved: Instant::now(),
             expanded_shelves: HashSet::new(),
             artist_tab: 0,
             home_tint: None,
@@ -610,6 +628,15 @@ impl App {
         }
         if pressed(Modifiers::NONE, Key::R) {
             self.cycle_repeat();
+        }
+        if pressed(Modifiers::NONE, Key::V) {
+            // The first press opens the view, further ones step through the visuals.
+            if std::mem::replace(&mut self.fullscreen, true) {
+                let next = (self.settings.visual as usize + 1) % Visual::ALL.len();
+                self.settings.visual = Visual::ALL[next];
+                self.settings_changed();
+            }
+            self.pointer_moved = Instant::now();
         }
         if pressed(Modifiers::NONE, Key::Q) {
             self.toggle_panel(Panel::Queue);

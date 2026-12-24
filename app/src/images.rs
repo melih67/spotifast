@@ -28,6 +28,8 @@ pub struct Art {
     pub texture: TextureHandle,
     /// Most characteristic colour of the image
     pub color: Color32,
+    /// Its second most characteristic colour
+    pub second: Color32,
     ready: Instant,
 }
 
@@ -154,10 +156,10 @@ async fn worker(cache: Arc<Cache>) {
             }
         }
         let state = match load(&cache.http, &key).await {
-            Ok((image, color)) => {
+            Ok((image, (color, second))) => {
                 let name = format!("{}#{}", key.0, if key.1 == Variant::Blur { "blur" } else { "art" });
                 let texture = cache.ctx.load_texture(name, image, TextureOptions::LINEAR);
-                State::Ready(Art { texture, color, ready: Instant::now() })
+                State::Ready(Art { texture, color, second, ready: Instant::now() })
             }
             Err(e) => {
                 log::debug!("artwork {}: {e:#}", key.0);
@@ -207,7 +209,7 @@ async fn fetch(http: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-async fn load(http: &reqwest::Client, key: &Key) -> anyhow::Result<(ColorImage, Color32)> {
+async fn load(http: &reqwest::Client, key: &Key) -> anyhow::Result<(ColorImage, (Color32, Color32))> {
     let px = match key.1 {
         Variant::Pixels(px) => px,
         Variant::Blur => 64,
@@ -224,7 +226,7 @@ async fn load(http: &reqwest::Client, key: &Key) -> anyhow::Result<(ColorImage, 
         let side = img.width().min(img.height());
         let (x, y) = ((img.width() - side) / 2, (img.height() - side) / 2);
         let square = image::imageops::crop_imm(&img, x, y, side, side).to_image();
-        let color = dominant(&square);
+        let color = palette(&square);
         let out = match variant {
             Variant::Pixels(px) if px < side => image::imageops::resize(&square, px, px, FilterType::Lanczos3),
             Variant::Pixels(_) => square,
@@ -240,8 +242,9 @@ async fn load(http: &reqwest::Client, key: &Key) -> anyhow::Result<(ColorImage, 
     .await?
 }
 
-/// The most prominent colourful hue, or the average for near-monochrome images.
-fn dominant(img: &image::RgbImage) -> Color32 {
+/// The most prominent colourful hue (or the average, for near-monochrome images) and a clearly
+/// different companion to it.
+fn palette(img: &image::RgbImage) -> (Color32, Color32) {
     const BINS: usize = 24;
     let small = image::imageops::thumbnail(img, 40, 40);
     let mut bins = [(0.0f32, [0.0f32; 3]); BINS];
@@ -260,9 +263,24 @@ fn dominant(img: &image::RgbImage) -> Color32 {
         }
     }
     let n = (small.width() * small.height()).max(1) as f32;
-    let best = bins.iter().max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
-    let c = if best.0 / n > 0.012 { best.1.map(|v| v / best.0) } else { avg.map(|v| v / n) };
-    Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8)
+    let color = |c: [f32; 3]| Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8);
+    let best = (0..BINS).max_by(|a, b| bins[*a].0.total_cmp(&bins[*b].0)).unwrap();
+    if bins[best].0 / n <= 0.012 {
+        let grey = color(avg.map(|v| v / n));
+        return (grey, grey);
+    }
+    let of = |i: usize| color(bins[i].1.map(|v| v / bins[i].0));
+    let distance = |i: usize| best.abs_diff(i).min(BINS - best.abs_diff(i));
+    let other = (0..BINS)
+        .filter(|&i| distance(i) >= 3 && bins[i].0 > bins[best].0 * 0.04)
+        .max_by(|a, b| bins[*a].0.total_cmp(&bins[*b].0));
+    let first = of(best);
+    let second = other.map(of).unwrap_or_else(|| {
+        let mut h = Hsva::from(first);
+        h.h = (h.h + 0.11).fract();
+        h.into()
+    });
+    (first, second)
 }
 
 #[cfg(test)]
@@ -286,9 +304,10 @@ mod tests {
                 img.put_pixel(x, y, image::Rgb([220, 40, 40]));
             }
         }
-        let c = dominant(&img);
+        let (c, second) = palette(&img);
         assert!(c.r() > 150 && c.g() < 90, "{c:?}");
-        let grey = dominant(&image::RgbImage::from_pixel(50, 50, image::Rgb([128, 128, 128])));
+        assert_ne!(c, second);
+        let (grey, _) = palette(&image::RgbImage::from_pixel(50, 50, image::Rgb([128, 128, 128])));
         assert_eq!((grey.r(), grey.g()), (128, 128));
     }
 }

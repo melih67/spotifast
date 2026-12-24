@@ -12,11 +12,12 @@ use super::text::{self, Weight::*, line};
 use super::widgets::{self, *};
 use super::{App, Panel};
 use crate::images;
-use crate::model::Command;
+use crate::model::{Command, Track, Visual};
 use crate::theme::{PRESETS, Theme, mix};
 
 /// How long a manual scroll suspends following along.
 const FOLLOW_PAUSE: Duration = Duration::from_secs(4);
+const CONTROLS_LINGER: Duration = Duration::from_millis(2600);
 
 impl App {
     /// Lyrics for the current track, following playback when they are time-synced.
@@ -59,7 +60,7 @@ impl App {
 
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let mut seek = None;
-        ScrollArea::vertical().id_salt(("lyrics", &track.uri, size as i32)).auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().id_salt(("lyrics", &track.uri, size as i32)).auto_shrink([false, false]).drag_to_scroll(false).show(ui, |ui| {
             ui.add_space(if lyrics.synced { rect.height() * 0.3 } else { 12.0 });
             for (i, (at, words)) in lyrics.lines.iter().enumerate() {
                 let on = active == Some(i);
@@ -130,62 +131,75 @@ impl App {
     fn now_playing_contents(&mut self, ui: &mut Ui, rect: Rect) {
         let t = self.theme;
         let track = self.current().cloned();
+        let visual = self.settings.visual;
+        let playing = self.is_playing();
         let p = ui.painter().clone();
         p.rect_filled(rect, 0.0, t.base);
-        if let Some(art) = track.as_ref().and_then(|t| t.cover.as_deref()).and_then(images::blurred) {
+        let art = track.as_ref().and_then(|t| t.cover.as_deref()).and_then(images::blurred);
+        if let Some(art) = &art {
             // Crop the square backdrop to the window's aspect ratio.
             let (w, h) = (rect.width(), rect.height());
             let (u, v) = if w > h { (0.5, 0.5 * h / w) } else { (0.5 * w / h, 0.5) };
             let uv = Rect::from_min_max(Pos2::new(0.5 - u, 0.5 - v), Pos2::new(0.5 + u, 0.5 + v));
-            let tint = Color32::from_white_alpha((150.0 * art.opacity(ui.ctx())) as u8);
+            // Visuals need a darker room.
+            let strength = if visual == Visual::Lyrics { 150.0 } else { 78.0 };
+            let tint = Color32::from_white_alpha((strength * art.opacity(ui.ctx())) as u8);
             p.add(RectShape::filled(rect, 0.0, tint).with_texture(art.texture.id(), uv));
             widgets::gradient_v(&p, rect, Color32::from_black_alpha(70), Color32::from_black_alpha(170));
         }
+        let body = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.top() + 64.0),
+            Pos2::new(rect.right(), rect.bottom() - 116.0),
+        );
 
+        // Over a visual, the controls leave when the pointer rests.
+        let ctx = ui.ctx().clone();
+        if ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_down()) {
+            self.pointer_moved = Instant::now();
+        }
+        let idle = visual != Visual::Lyrics && playing && self.pointer_moved.elapsed() > CONTROLS_LINGER;
+        let controls = ctx.animate_bool_with_time(ui.id().with("controls"), !idle, 0.35);
+        if idle {
+            ctx.set_cursor_icon(CursorIcon::None);
+        }
+
+        match &track {
+            None => widgets::message(ui, rect.center(), icon::MUSIC_NOTES, "Nothing playing", "Pick a song to start.", &t),
+            Some(track) => {
+                if self.lyrics_requested.insert(track.uri.clone()) {
+                    self.send(Command::LoadLyrics(track.uri.clone()));
+                }
+                if visual == Visual::Lyrics {
+                    self.cover_and_lyrics(ui, body, track);
+                } else {
+                    let colors = art.map_or((t.accent, t.text), |a| (a.color, a.second));
+                    if self.visuals.step(playing) {
+                        ctx.request_repaint();
+                    }
+                    self.stage(ui, rect, body, track, colors);
+                }
+            }
+        }
+
+        if controls <= 0.0 {
+            return;
+        }
+        ui.set_opacity(controls);
+        let p = ui.painter().clone();
         let y = rect.top() + 34.0;
         let close = IconButton::new(icon::CARET_DOWN, "Close (Esc)", t.text).size(22.0);
         if close.show(ui, Pos2::new(rect.left() + 36.0, y), "close", &t).clicked() {
             self.fullscreen = false;
         }
-        if let Some(c) = self.player.context.clone().filter(|c| !c.name.is_empty()) {
+        let names = ["Lyrics", "Halo", "Spectrum", "Aurora"];
+        if let Some(i) = segmented(ui, Pos2::new(rect.right() - 28.0, y), &names, visual as usize, "visual", &t) {
+            self.settings.visual = Visual::ALL[i];
+            self.settings_changed();
+        }
+        if let Some(c) = self.player.context.clone().filter(|c| !c.name.is_empty() && rect.width() > 1000.0) {
             line("Playing from", 11.5, Regular, t.sub).center(&p, Pos2::new(rect.center().x, y - 9.0));
-            line(&c.name, 13.5, Semi, t.text).max(400.0).center(&p, Pos2::new(rect.center().x, y + 9.0));
+            line(&c.name, 13.5, Semi, t.text).max(300.0).center(&p, Pos2::new(rect.center().x, y + 9.0));
         }
-        let Some(track) = track else {
-            widgets::message(ui, rect.center(), icon::MUSIC_NOTES, "Nothing playing", "Pick a song to start.", &t);
-            return;
-        };
-
-        if self.lyrics_requested.insert(track.uri.clone()) {
-            self.send(Command::LoadLyrics(track.uri.clone()));
-        }
-        let has_lyrics = !matches!(self.lyrics.get(&track.uri), Some(None));
-        let split = has_lyrics && rect.width() > 980.0;
-        let k = ui.ctx().animate_bool_with_time(ui.id().with("split"), split, 0.2);
-        let body = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 64.0), Pos2::new(rect.right(), rect.bottom() - 116.0));
-        let cx = egui::lerp(body.center().x..=body.left() + body.width() * 0.29, k);
-        let size = (body.height() - 118.0).min(body.width() * if split { 0.42 } else { 0.7 }).clamp(120.0, 620.0);
-        let top = body.center().y - (size + 92.0) * 0.5;
-        let art = Rect::from_min_size(Pos2::new(cx - size * 0.5, top), Vec2::splat(size));
-        widgets::shadow(&p, art, 12.0, 60, 130);
-        cover(ui, art, track.cover.as_deref(), CoverShape::Rounded(12.0), false, &t);
-
-        let title = line(&track.title, 27.0, Display, t.text).max(size - 44.0);
-        let r = link(ui, Pos2::new(art.left(), art.bottom() + 38.0), title, "np_title", t.text);
-        if r.clicked() {
-            self.open_uri(&track.album.uri);
-            self.fullscreen = false;
-        }
-        self.artist_links(ui, Pos2::new(art.left(), art.bottom() + 70.0), size - 44.0, &track, 15.5, t.sub);
-        self.heart(ui, Pos2::new(art.right() - 14.0, art.bottom() + 40.0), &track.uri, 25.0, true);
-
-        if split {
-            let area = Rect::from_min_max(Pos2::new(body.left() + body.width() * 0.56, body.top()), body.max);
-            let mut child = ui.new_child(UiBuilder::new().id_salt("np_lyrics").max_rect(area));
-            child.set_clip_rect(area);
-            self.lyrics_view(&mut child, (rect.width() / 46.0).clamp(24.0, 38.0), 16.0);
-        }
-
         let foot = Pos2::new(rect.center().x, rect.bottom() - 58.0);
         self.transport(ui, foot, (rect.width() * 0.5).clamp(320.0, 760.0));
         let left = self.volume(ui, Pos2::new(rect.right() - 36.0, foot.y), 100.0, "np_volume");
@@ -194,7 +208,91 @@ impl App {
             self.fullscreen = false;
             self.panel = Some(Panel::Queue);
         }
-        let quality = self.player.quality_short();
-        line(&quality, 12.0, Medium, t.sub).left(&p, Pos2::new(rect.left() + 36.0, foot.y));
+        line(&self.player.quality_short(), 12.0, Medium, t.sub).left(&p, Pos2::new(rect.left() + 36.0, foot.y));
+        ui.set_opacity(1.0);
+    }
+
+    fn cover_and_lyrics(&mut self, ui: &mut Ui, body: Rect, track: &Track) {
+        let t = self.theme;
+        let has_lyrics = !matches!(self.lyrics.get(&track.uri), Some(None));
+        let split = has_lyrics && body.width() > 980.0;
+        let k = ui.ctx().animate_bool_with_time(ui.id().with("split"), split, 0.2);
+        let cx = egui::lerp(body.center().x..=body.left() + body.width() * 0.29, k);
+        let size = (body.height() - 118.0).min(body.width() * if split { 0.42 } else { 0.7 }).clamp(120.0, 620.0);
+        let top = body.center().y - (size + 92.0) * 0.5;
+        let art = Rect::from_min_size(Pos2::new(cx - size * 0.5, top), Vec2::splat(size));
+        widgets::shadow(ui.painter(), art, 12.0, 60, 130);
+        cover(ui, art, track.cover.as_deref(), CoverShape::Rounded(12.0), false, &t);
+
+        let title = line(&track.title, 27.0, Display, t.text).max(size - 44.0);
+        if link(ui, Pos2::new(art.left(), art.bottom() + 38.0), title, "np_title", t.text).clicked() {
+            self.open_uri(&track.album.uri);
+        }
+        self.artist_links(ui, Pos2::new(art.left(), art.bottom() + 70.0), size - 44.0, track, 15.5, t.sub);
+        self.heart(ui, Pos2::new(art.right() - 14.0, art.bottom() + 40.0), &track.uri, 25.0, true);
+
+        if split {
+            let area = Rect::from_min_max(Pos2::new(body.left() + body.width() * 0.56, body.top()), body.max);
+            let mut child = ui.new_child(UiBuilder::new().id_salt("np_lyrics").max_rect(area));
+            child.set_clip_rect(area);
+            self.lyrics_view(&mut child, (body.width() / 46.0).clamp(24.0, 38.0), 16.0);
+        }
+    }
+
+    /// A visual with the song's title and the line being sung.
+    fn stage(&mut self, ui: &mut Ui, screen: Rect, body: Rect, track: &Track, colors: (Color32, Color32)) {
+        let t = self.theme;
+        let (cx, w) = (body.center().x, body.width() * 0.8);
+        // Title, artists and lyric line
+        const TEXT: f32 = 128.0;
+        let picture = Rect::from_min_max(body.min, Pos2::new(body.right(), body.bottom() - TEXT));
+        let mut title_y = picture.bottom() + 26.0;
+        match self.settings.visual {
+            Visual::Halo => {
+                let radius = (picture.height() * 0.5 / 1.72).min(body.width() * 0.22);
+                self.visuals.halo(ui, picture.center(), radius, track.cover.as_deref(), colors);
+            }
+            visual => {
+                let size = (picture.height() * if visual == Visual::Aurora { 0.62 } else { 0.40 }).min(420.0);
+                let mut center = Pos2::new(cx, picture.top() + size * 0.5 + 12.0);
+                if visual == Visual::Aurora {
+                    self.visuals.aurora(ui.painter(), screen, colors);
+                    center.y = picture.center().y;
+                } else {
+                    title_y = center.y + size * 0.5 + 40.0;
+                    let area = Rect::from_min_max(Pos2::new(screen.left(), title_y + 86.0), Pos2::new(screen.right(), body.bottom() + 24.0));
+                    self.visuals.spectrum(ui.painter(), area, colors);
+                }
+                let art = Rect::from_center_size(center, Vec2::splat(size * (1.0 + 0.02 * self.visuals.frame.bass)));
+                widgets::shadow(ui.painter(), art, 12.0, 60, 130);
+                // Request one fixed size while the drawn size pulses.
+                match track.cover.as_deref().and_then(|u| images::get(ui.ctx(), u, size)) {
+                    Some(a) => {
+                        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                        let tint = Color32::from_white_alpha((255.0 * a.opacity(ui.ctx())) as u8);
+                        ui.painter().add(RectShape::filled(art, rounding(12.0), tint).with_texture(a.texture.id(), uv));
+                    }
+                    None => cover(ui, art, None, CoverShape::Rounded(12.0), false, &t),
+                }
+            }
+        }
+
+        let title = line(&track.title, 28.0, Display, t.text).max(w);
+        let half = title.width(ui.painter()) * 0.5;
+        if link(ui, Pos2::new(cx - half, title_y), title, "stage_title", t.text).clicked() {
+            self.open_uri(&track.album.uri);
+        }
+        self.heart(ui, Pos2::new(cx + half + 26.0, title_y), &track.uri, 22.0, true);
+        let half = line(&track.artist_line(), 15.5, Regular, t.sub).max(w).width(ui.painter()) * 0.5;
+        self.artist_links(ui, Pos2::new(cx - half, title_y + 30.0), w, track, 15.5, t.sub);
+
+        if let Some(Some(l)) = self.lyrics.get(&track.uri).filter(|_| self.is_playing()) {
+            let now = self.position_ms() + 180;
+            if let Some(i) = l.lines.iter().rposition(|l| l.0 <= now).filter(|_| l.synced) {
+                let age = (now - l.lines[i].0) as f32 / 1000.0;
+                let words = line(&l.lines[i].1, 18.0, Semi, fade(t.text, (age * 5.0).min(0.92))).max(w);
+                words.center(ui.painter(), Pos2::new(cx, title_y + 66.0));
+            }
+        }
     }
 }

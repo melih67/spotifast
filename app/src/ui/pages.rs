@@ -138,7 +138,7 @@ impl App {
         }
         let mut hovered: Option<Card> = None;
 
-        ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).drag_to_scroll(false).show(ui, |ui| {
             let w = ui.available_width();
             let columns = ((w - PAD * 2.0) / 250.0).floor().clamp(2.0, 4.0) as usize;
             let rows = tiles.len().min(8).div_ceil(columns);
@@ -277,7 +277,7 @@ impl App {
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("results").max_rect(area));
         ui.set_clip_rect(area);
         let tab = self.search.tab;
-        ScrollArea::vertical().id_salt(("results", &results.query, tab)).auto_shrink([false, false]).show(&mut ui, |ui| {
+        ScrollArea::vertical().id_salt(("results", &results.query, tab)).auto_shrink([false, false]).drag_to_scroll(false).show(&mut ui, |ui| {
             let w = ui.available_width();
             let grid_of = |app: &mut Self, ui: &mut Ui, cards: &[Card]| {
                 let grid = Grid::new(w - PAD * 2.0);

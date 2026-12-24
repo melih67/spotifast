@@ -4,6 +4,21 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 /// Persistent user settings, stored at ~/.config/spotifast/settings.json
+/// The Now Playing view's stage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Visual {
+    #[default]
+    Lyrics,
+    Halo,
+    Spectrum,
+    Aurora,
+}
+
+impl Visual {
+    pub const ALL: [Self; 4] = [Self::Lyrics, Self::Halo, Self::Spectrum, Self::Aurora];
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -33,6 +48,8 @@ pub struct Settings {
     pub compact_sidebar: bool,
     /// Tighter track rows
     pub compact_rows: bool,
+    /// What the Now Playing view shows
+    pub visual: Visual,
     /// Last window size in points
     pub window: Option<[f32; 2]>,
 }
@@ -53,6 +70,7 @@ impl Default for Settings {
             system_titlebar: false,
             compact_sidebar: false,
             compact_rows: false,
+            visual: Visual::default(),
             window: None,
         }
     }

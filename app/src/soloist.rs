@@ -158,7 +158,8 @@ fn data_dir() -> Option<PathBuf> {
 }
 
 /// PID of the running daemon, verified so a recycled PID is never mistaken for it.
-fn pid() -> Option<i32> {
+/// Process id of the running daemon.
+pub fn pid() -> Option<i32> {
     let pid: i32 = std::fs::read_to_string(data_dir()?.join("soloist.pid")).ok()?.trim().parse().ok()?;
     let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
     exe.file_name()?.to_str()?.starts_with("soloist").then_some(pid)
