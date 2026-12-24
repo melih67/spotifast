@@ -28,6 +28,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo test --locked -p spotifast -- --include-ignored
 
   windows:
@@ -38,6 +40,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: cargo build --release --locked -p spotifast
       - name: Package
         shell: bash
@@ -62,6 +66,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+       with:
+         cache-on-failure: true
         with:
           key: ${{ matrix.os }}
       - run: packaging/linux/build.sh dist
@@ -91,6 +97,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: rustup target add aarch64-apple-darwin
       - run: mkdir dist && packaging/macos/build.sh dist/spotifast-macos-arm64.dmg
       - name: Install and start it
@@ -119,6 +127,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: rustup target add aarch64-apple-ios
       - run: mkdir dist && packaging/ios/build.sh dist/spotifast-ios-unsigned.ipa
       - uses: actions/upload-artifact@v4
@@ -132,6 +142,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: rustup target add aarch64-apple-ios-sim
       - run: packaging/ios/build.sh --simulator dist
       - name: Install and start it
@@ -158,6 +170,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
       - name: Build
         run: |
@@ -188,6 +202,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+       with:
+         cache-on-failure: true
         with:
           key: ${{ matrix.name }}
       - run: rustup target add ${{ matrix.rust }}

@@ -72,10 +72,7 @@ pub fn script_fonts() -> Vec<String> {
 fn android_main(app: AndroidApp) {
     let _ = APP.set(app);
     let mut options = crate::options(&crate::model::Settings::load());
-    options.event_loop_builder = Some(Box::new(|builder| {
-        use winit::platform::android::EventLoopBuilderExtAndroid;
-        builder.with_android_app(self::app().clone());
-    }));
+    options.android_app = Some(self::app().clone());
     let _ = crate::start(options, None);
 }
 
