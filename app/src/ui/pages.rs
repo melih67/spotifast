@@ -127,8 +127,7 @@ impl App {
         }
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let mut tiles = self.recent.clone();
-        if let Some(uri) = self.liked_uri.clone().filter(|u| !tiles.iter().any(|c| &c.uri == u)) {
-            let liked = Card { uri, kind: Kind::Liked, name: "Liked Songs".into(), ..Default::default() };
+        if let Some(liked) = self.liked_card().filter(|l| !tiles.iter().any(|c| c.uri == l.uri)) {
             tiles.insert(0, liked);
         }
         for p in &library.playlists {
@@ -195,18 +194,28 @@ impl App {
             _ => c.cover.as_deref().and_then(images::color),
         });
         if let Some(target) = target.map(|c| t.wash(c)) {
-            let from = self.home_tint.unwrap_or(t.raised);
-            let next = mix(from, target, 1.0 - (-ui.input(|i| i.stable_dt).min(0.1) * 7.0).exp());
-            let distance = |a: Color32, b: Color32| {
-                a.r().abs_diff(b.r()) as u32 + a.g().abs_diff(b.g()) as u32 + a.b().abs_diff(b.b()) as u32
-            };
-            // `mix` rounds, so the last few steps would never complete on their own.
-            let settled = next == from || distance(next, target) < 6;
-            self.home_tint = Some(if settled { target } else { next });
-            if !settled {
-                ui.ctx().request_repaint();
-            }
+            self.drift(ui, target);
         }
+    }
+
+    /// Move the backdrop's colour a little closer to `target`.
+    pub(super) fn drift(&mut self, ui: &Ui, target: Color32) {
+        let from = self.home_tint.unwrap_or(self.theme.raised);
+        let next = mix(from, target, 1.0 - (-ui.input(|i| i.stable_dt).min(0.1) * 7.0).exp());
+        let distance = |a: Color32, b: Color32| {
+            a.r().abs_diff(b.r()) as u32 + a.g().abs_diff(b.g()) as u32 + a.b().abs_diff(b.b()) as u32
+        };
+        // `mix` rounds, so the last few steps would never complete on their own.
+        let settled = next == from || distance(next, target) < 6;
+        self.home_tint = Some(if settled { target } else { next });
+        if !settled {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(super) fn liked_card(&self) -> Option<Card> {
+        let uri = self.liked_uri.clone()?;
+        Some(Card { uri, kind: Kind::Liked, name: "Liked Songs".into(), ..Default::default() })
     }
 
     /// A wide shortcut tile; returns whether it is hovered.
@@ -432,7 +441,9 @@ impl App {
         let label = if first { "Sign in with Spotify" } else { "Try again" };
         let w = line(label, 13.0, Semi, t.text).width(ui.painter()) + 32.0;
         let resp = button(ui, c + Vec2::new(w * 0.5, 78.0), label, true, &t);
-        phone::focus_first(ui, &resp);
+        if crate::os::is_tv() {
+            self.tv_adopt(ui, &resp);
+        }
         if resp.clicked() {
             self.send(if first { Command::Login } else { Command::ReloadLibrary });
         }

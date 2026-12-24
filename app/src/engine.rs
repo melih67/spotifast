@@ -307,6 +307,19 @@ impl Engine {
 
     fn on_command(&mut self, cmd: Command) {
         let (session, events) = (self.session.clone(), self.events.clone());
+        let harmless = matches!(
+            cmd,
+            Command::ReloadLibrary
+                | Command::LoadPage(_)
+                | Command::LoadLyrics(_)
+                | Command::LoadRecent
+                | Command::LoadDevices
+                | Command::Search(_)
+        );
+        if remote::look_only() && !harmless {
+            events.toast("Only looking (SPOTIFAST_REMOTE=look)");
+            return;
+        }
         match cmd {
             Command::Play { context, track } => self.play(context, track, None),
             Command::PlayShuffled(context) => self.play(context, None, Some(true)),

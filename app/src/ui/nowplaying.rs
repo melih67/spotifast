@@ -13,7 +13,7 @@ use super::widgets::{self, *};
 use super::{phone, App, Panel};
 use crate::images;
 use crate::model::{Command, Track, Visual};
-use crate::theme::{PRESETS, Theme, mix};
+use crate::theme::mix;
 
 /// How long a manual scroll suspends following along.
 const FOLLOW_PAUSE: Duration = Duration::from_secs(4);
@@ -114,16 +114,8 @@ impl App {
         let ui = &mut ui;
         ui.interact(rect, ui.id().with("bg"), Sense::CLICK | Sense::DRAG);
 
-        // Always dark: it sits on darkened artwork whatever the theme.
         let normal = self.theme;
-        self.theme = Theme {
-            base: Color32::from_rgb(12, 12, 13),
-            sub: Color32::from_white_alpha(175),
-            faint: Color32::from_white_alpha(110),
-            line: Color32::from_white_alpha(50),
-            accent: if normal.dark { normal.accent } else { Color32::WHITE },
-            ..PRESETS.iter().copied().find(|t| t.id == "graphite").unwrap_or(PRESETS[0])
-        };
+        self.theme = normal.on_artwork();
         if self.phone {
             self.now_playing_phone(ui, rect);
         } else {
@@ -248,7 +240,7 @@ impl App {
     }
 
     /// A visual with the song's title and the line being sung.
-    fn stage(&mut self, ui: &mut Ui, screen: Rect, body: Rect, track: &Track, colors: (Color32, Color32)) {
+    pub(super) fn stage(&mut self, ui: &mut Ui, screen: Rect, body: Rect, track: &Track, colors: (Color32, Color32)) {
         let t = self.theme;
         let (cx, w) = (body.center().x, body.width() * 0.8);
         // Title, artists and lyric line
@@ -290,7 +282,9 @@ impl App {
         if link(ui, Pos2::new(cx - half, title_y), title, "stage_title", t.text).clicked() {
             self.open_uri(&track.album.uri);
         }
-        self.heart(ui, Pos2::new(cx + half + 26.0, title_y), &track.uri, 22.0, true);
+        if !crate::os::is_tv() {
+            self.heart(ui, Pos2::new(cx + half + 26.0, title_y), &track.uri, 22.0, true);
+        }
         let half = line(&track.artist_line(), 15.5, Regular, t.sub).max(w).width(ui.painter()) * 0.5;
         self.artist_links(ui, Pos2::new(cx - half, title_y + 30.0), w, track, 15.5, t.sub);
 

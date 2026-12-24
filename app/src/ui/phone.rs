@@ -1,9 +1,9 @@
-//! The layout for phones, signing in with a code, and steering with a TV remote.
+//! The layout for phones, and signing in with a code.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{
-    self, Color32, Id, Key, Modifiers, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    self, Color32, Key, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
 };
 use egui_phosphor::regular as icon;
 
@@ -31,22 +31,15 @@ pub fn touch() -> bool {
     remote::enabled() && !os::is_tv()
 }
 
-/// Start here with a TV remote, when it is nowhere else yet.
-pub fn focus_first(ui: &Ui, resp: &egui::Response) {
-    if os::is_tv() && ui.memory(|m| m.focused().is_none()) {
-        resp.request_focus();
-    }
-}
-
 impl App {
     /// Choose between the layouts; returns the part of the screen that is free to use.
     pub(super) fn fit(&mut self, ctx: &egui::Context) -> Rect {
         let [left, top, right, bottom] = os::insets(ctx);
         let screen = ctx.screen_rect();
-        self.phone = screen.width() < PHONE_WIDTH;
+        self.phone = screen.width() < PHONE_WIDTH && !os::is_tv();
         PHONE.store(self.phone, Ordering::Relaxed);
         // Wide screens show the library in the sidebar instead.
-        if !self.phone && self.view == View::Library {
+        if !self.phone && !os::is_tv() && self.view == View::Library {
             self.view = View::Home;
         }
         Rect::from_min_max(screen.min + Vec2::new(left, top), screen.max - Vec2::new(right, bottom))
@@ -132,7 +125,7 @@ impl App {
 
     /// What Android's back button and the arrow in the header do. False when there is nowhere to go.
     pub(super) fn go_back(&mut self) -> bool {
-        if self.menu.take().is_some() || self.panel.take().is_some() || std::mem::take(&mut self.fullscreen) {
+        if std::mem::take(&mut self.device_menu) || self.menu.take().is_some() || self.panel.take().is_some() || std::mem::take(&mut self.fullscreen) {
             return true;
         }
         if !self.back.is_empty() {
@@ -346,7 +339,9 @@ impl App {
         let label = if os::is_tv() { "Get a new code" } else { "Open in browser" };
         let w = line(label, 13.0, Semi, t.text).width(&p) + 32.0;
         let resp = button(ui, Pos2::new(x + w * 0.5, y + 126.0), label, true, &t);
-        focus_first(ui, &resp);
+        if os::is_tv() {
+            self.tv_adopt(ui, &resp);
+        }
         if resp.clicked() {
             if os::is_tv() {
                 self.send(Command::Login);
@@ -355,43 +350,6 @@ impl App {
             }
         }
         true
-    }
-
-    // ───────────── TV remote ─────────────
-
-    /// egui moves the focus with the arrows, but only from something that has it already.
-    pub(super) fn tv_input(ctx: &egui::Context, input: &mut egui::RawInput) {
-        if ctx.memory(|m| m.focused()).is_some() {
-            return;
-        }
-        for event in &mut input.events {
-            if let egui::Event::Key { key, .. } = event {
-                if matches!(key, Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight) {
-                    *key = Key::Tab;
-                }
-            }
-        }
-    }
-
-    /// Arrows move between everything that can be pressed, OK presses it.
-    pub(super) fn tv_keys(&mut self, ctx: &egui::Context) {
-        let focused = ctx.memory(|m| m.focused());
-        // Without the pointer, playback is the only thing OK can mean here.
-        if self.fullscreen && focused.is_none() && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-            self.send(Command::TogglePlay);
-        }
-    }
-
-    /// Outline what the remote is on.
-    pub(super) fn tv_focus(&self, ctx: &egui::Context) {
-        let Some(id) = ctx.memory(|m| m.focused()) else { return };
-        let Some(resp) = ctx.read_response(id) else { return };
-        if ctx.data(|d| d.get_temp(editing())) == Some(id) {
-            return; // Text fields draw a border of their own.
-        }
-        let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("tv_focus")));
-        let r = resp.rect.expand(3.0);
-        p.rect_stroke(r, rounding((r.height() * 0.5).min(10.0)), Stroke::new(2.5_f32, self.theme.text), StrokeKind::Outside);
     }
 
     /// The library as a page of its own.

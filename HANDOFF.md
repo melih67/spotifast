@@ -42,7 +42,7 @@ never blocks and holds no async code.
 | `store.rs` | Atomic writes and the JSON cache |
 | `linux/`, `windows/`, `macos/`, `mobile/` | Everything system-specific behind one interface, included as `os`: process control, media keys, single instance, audio capture, emoji |
 | `theme.rs` | Colour tokens and presets |
-| `ui/` | `mod` (state, input, layout), `shell` (sidebar, bars, menus), `pages` (home, search), `tracks` (lists), `nowplaying`, `phone` (layout for narrow screens, sign-in code, TV remote), `visuals`, `settings`, and the `text` and `widgets` they share |
+| `ui/` | `mod` (state, input, layout), `shell` (sidebar, bars, menus), `pages` (home, search), `tracks` (lists), `nowplaying`, `phone` (layout for narrow screens, sign-in code), `tv` (layout for televisions and steering it with a remote), `visuals`, `settings`, and the `text` and `widgets` they share |
 
 `probe/` is a diagnostic that reports which Spotify endpoints work for the signed-in account. Run it
 first when library features break: `cargo run --release -p probe`.
@@ -148,7 +148,8 @@ DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 target/release/spotifast
 ```
 
 Add `SPOTIFAST_REMOTE=1` for the phone version (make the window narrower than 700 points) and
-`SPOTIFAST_TV=1` as well for the TV version.
+`SPOTIFAST_TV=1` as well for the TV version. With `SPOTIFAST_REMOTE=look` nothing you press reaches the
+player, which matters when someone is listening on that account.
 
 There is no window manager there, so give the window focus with `xdotool windowfocus` before sending
 keys. `spotifast open settings` (or `liked`, `queue`, `lyrics`, `nowplaying`, any Spotify link)

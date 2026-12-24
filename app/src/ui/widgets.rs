@@ -35,23 +35,7 @@ pub fn labelled(resp: Response, kind: WidgetType, label: &str) -> Response {
 /// An invisible clickable area with a pointer cursor and an accessible name.
 pub fn hit(ui: &Ui, rect: Rect, id: impl Hash, label: &str) -> Response {
     let resp = ui.interact(rect, ui.id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    keep_in_view(ui, &resp);
     labelled(resp, WidgetType::Button, label)
-}
-
-/// Scroll along when a TV remote moves on, far enough that the next thing below exists too.
-pub fn keep_in_view(ui: &Ui, resp: &Response) {
-    if !crate::os::is_tv() || !resp.has_focus() {
-        return;
-    }
-    // `gained_focus` misses changes made with the arrows.
-    let seen = Id::new("tv_seen");
-    if ui.data(|d| d.get_temp(seen)) != Some(resp.id) {
-        ui.data_mut(|d| d.insert_temp(seen, resp.id));
-        let r = resp.rect;
-        let view = Rect::from_min_max(r.min - Vec2::new(0.0, 110.0), r.max + Vec2::new(0.0, 200.0));
-        ui.scroll_to_rect(view, None);
-    }
 }
 
 pub fn glyph(p: &Painter, center: Pos2, icon: &str, size: f32, color: Color32, fill: bool) {
@@ -250,16 +234,8 @@ pub struct Field<'a> {
 }
 
 /// A single-line text field with a leading icon and a clear button.
-/// Where the id of the last edited text field is kept.
-pub fn editing() -> Id {
-    Id::new("editing")
-}
-
 pub fn text_field(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, f: Field, t: &Theme) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
-    if focused {
-        ui.data_mut(|d| d.insert_temp(editing(), id));
-    }
     let hovered = ui.rect_contains_pointer(rect);
     let r = rounding((rect.height() * 0.5).min(20.0));
     ui.painter().rect_filled(rect, r, mix(f.bg, t.text, if hovered || focused { 0.04 } else { 0.0 }));
@@ -293,11 +269,6 @@ pub fn text_field(ui: &mut Ui, rect: Rect, id: Id, value: &mut String, f: Field,
     let mut resp = ui.new_child(egui::UiBuilder::new().max_rect(inner)).put(inner, edit);
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     ui.ctx().accesskit_node_builder(id, |node| node.set_label(f.hint));
-    if focused && crate::os::is_tv() {
-        // Otherwise a TV remote could not leave the field again: the arrows would only move the cursor.
-        let keep = egui::EventFilter { horizontal_arrows: !value.is_empty(), ..Default::default() };
-        ui.memory_mut(|m| m.set_focus_lock_filter(id, keep));
-    }
     if clear {
         let b = IconButton::new(icon::X, "Clear", t.sub).size(14.0);
         if b.show(ui, Pos2::new(rect.right() - 20.0, rect.center().y), id.with("clear"), t).clicked() {
@@ -319,6 +290,11 @@ pub enum CoverShape {
 
 /// Artwork with a themed placeholder; `liked` draws the Liked Songs cover instead.
 pub fn cover(ui: &Ui, rect: Rect, url: Option<&str>, shape: CoverShape, liked: bool, t: &Theme) {
+    cover_sized(ui, rect, rect.width(), url, shape, liked, t);
+}
+
+/// The same for artwork that grows and shrinks: always loads the picture for `size`.
+pub fn cover_sized(ui: &Ui, rect: Rect, size: f32, url: Option<&str>, shape: CoverShape, liked: bool, t: &Theme) {
     let p = ui.painter();
     let r = match shape {
         CoverShape::Rounded(r) => rounding(r),
@@ -330,7 +306,7 @@ pub fn cover(ui: &Ui, rect: Rect, url: Option<&str>, shape: CoverShape, liked: b
         glyph(p, rect.center(), icon::HEART, rect.width() * 0.46, t.on_accent, true);
         return;
     }
-    let art = url.filter(|u| !u.is_empty()).and_then(|u| images::get(ui.ctx(), u, rect.width()));
+    let art = url.filter(|u| !u.is_empty()).and_then(|u| images::get(ui.ctx(), u, size));
     let opacity = art.as_ref().map(|a| a.opacity(ui.ctx())).unwrap_or(0.0);
     if opacity < 1.0 {
         p.rect_filled(rect, r, mix(t.raised, t.hover, 0.5));
@@ -450,7 +426,6 @@ pub fn link(ui: &Ui, left: Pos2, l: text::Line, id: impl Hash, hover: Color32) -
     let w = l.width(ui.painter());
     let rect = Rect::from_min_size(Pos2::new(left.x, left.y - l.size * 0.7), Vec2::new(w, l.size * 1.4));
     let resp = ui.interact(rect, ui.id().with(id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    keep_in_view(ui, &resp);
     let resp = labelled(resp, WidgetType::Link, l.text);
     let l = if resp.hovered() { text::Line { color: hover, ..l } } else { l };
     l.left(ui.painter(), left);

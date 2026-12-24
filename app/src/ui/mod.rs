@@ -8,6 +8,7 @@ mod settings;
 mod shell;
 mod text;
 mod tracks;
+mod tv;
 mod visuals;
 mod widgets;
 
@@ -42,7 +43,7 @@ pub enum View {
     Search,
     Page(String),
     Settings,
-    /// Phones only
+    /// Phones and televisions only
     Library,
 }
 
@@ -164,6 +165,7 @@ pub struct App {
     session_error: Option<String>,
     engine_error: Option<String>,
     pairing_code: Option<crate::auth::Pairing>,
+    tv: tv::Tv,
     /// Whether the phone layout is in use
     phone: bool,
     /// Whether the phone's Now Playing view shows the lyrics
@@ -242,6 +244,7 @@ impl App {
             engine_error: None,
             setup: None,
             pairing_code: None,
+            tv: Default::default(),
             phone: false,
             words: false,
             started: Instant::now(),
@@ -576,7 +579,11 @@ impl App {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        let typing = ctx.wants_keyboard_input();
+        // On a TV something is always selected, which does not mean that it takes text.
+        let typing = match os::is_tv() {
+            true => ctx.memory(|m| m.focused()) == Some(shell::search_id()),
+            false => ctx.wants_keyboard_input(),
+        };
         let pressed = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
         const CTRL: Modifiers = if cfg!(target_os = "macos") { Modifiers::COMMAND } else { Modifiers::CTRL };
         const ALT: Modifiers = Modifiers::ALT;
@@ -643,12 +650,10 @@ impl App {
                 self.send(command);
             }
         }
-        // On a TV the arrows move between buttons.
-        let steer = !os::is_tv();
-        if steer && pressed(Modifiers::NONE, Key::ArrowRight) {
+        if pressed(Modifiers::NONE, Key::ArrowRight) {
             self.seek((self.position_ms() + 5000).min(self.player.duration_ms()));
         }
-        if steer && pressed(Modifiers::NONE, Key::ArrowLeft) {
+        if pressed(Modifiers::NONE, Key::ArrowLeft) {
             self.seek(self.position_ms().saturating_sub(5000));
         }
         if pressed(Modifiers::NONE, Key::M) {
@@ -773,7 +778,11 @@ impl App {
             }
             widgets::message(ui, rect.center(), egui_phosphor::regular::SPEAKER_SLASH, "The audio engine is not running", &e, &t);
             let at = rect.center() + Vec2::new(52.0, 76.0);
-            if widgets::button(ui, at, "Try again", true, &t).clicked() {
+            let resp = widgets::button(ui, at, "Try again", true, &t);
+            if os::is_tv() {
+                self.tv_adopt(ui, &resp);
+            }
+            if resp.clicked() {
                 self.engine_error = None;
                 self.send(Command::RestartEngine(Box::new(self.settings.clone())));
             }
@@ -802,15 +811,16 @@ impl App {
         self.apply_style(ctx);
         self.animate = false;
         let area = self.fit(ctx);
-        if os::is_tv() {
-            self.tv_keys(ctx);
-        }
         if !remote::enabled() && !os::NATIVE_BUTTONS {
             self.window_edges(ctx);
         }
         self.shortcuts(ctx);
 
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+            if os::is_tv() {
+                self.tv_layout(ui);
+                return;
+            }
             // Slides up over the rest; the rest is skipped entirely once covered.
             let open = ctx.animate_bool_with_time(egui::Id::new("fullscreen"), self.fullscreen, 0.16);
             if open < 1.0 {
@@ -822,9 +832,6 @@ impl App {
         });
         self.show_menu(ctx);
         self.show_toasts(ctx);
-        if os::is_tv() {
-            self.tv_focus(ctx);
-        }
 
         if self.search.edited.is_some_and(|t| t.elapsed() > Duration::from_millis(280)) {
             self.submit_search(false);
@@ -882,7 +889,7 @@ impl eframe::App for App {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         if os::is_tv() {
-            Self::tv_input(ctx, input);
+            self.tv_input(ctx, input);
         }
     }
 

@@ -235,7 +235,7 @@ impl App {
     /// Arrow keys select, Enter plays. Returns the newly selected row.
     fn list_keys(&mut self, ui: &Ui, page: &Page, rows: usize) -> Option<usize> {
         use egui::{Key, Modifiers};
-        if rows == 0 || crate::os::is_tv() || self.menu.is_some() || self.fullscreen || ui.ctx().memory(|m| m.focused().is_some()) {
+        if rows == 0 || self.menu.is_some() || self.fullscreen || ui.ctx().memory(|m| m.focused().is_some()) {
             return None;
         }
         let pressed = |k| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k));
@@ -464,7 +464,6 @@ impl App {
         let y = r.center().y;
         let id = ui.id().with(("row", slot, &track.uri));
         let resp = ui.interact(r, id, Sense::click());
-        widgets::keep_in_view(ui, &resp);
         let resp = labelled(resp, egui::WidgetType::Button, &format!("{} by {}", track.title, track.artist_line()));
         let touch = phone::touch();
         let hovered = !touch && ui.rect_contains_pointer(r) && self.menu.is_none();
@@ -533,7 +532,7 @@ impl App {
             }
         }
 
-        if play.is_some_and(|p| p.clicked()) || resp.double_clicked() || ((touch || crate::os::is_tv()) && resp.clicked()) {
+        if play.is_some_and(|p| p.clicked()) || resp.double_clicked() || (touch && resp.clicked()) {
             self.play_track(track, context);
         } else if resp.clicked() {
             self.list.selected = Some(slot);

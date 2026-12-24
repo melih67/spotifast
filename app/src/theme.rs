@@ -153,6 +153,18 @@ impl Theme {
         self.text
     }
 
+    /// Always dark, for use on darkened artwork.
+    pub fn on_artwork(&self) -> Self {
+        Self {
+            base: Color32::from_rgb(12, 12, 13),
+            sub: Color32::from_white_alpha(175),
+            faint: Color32::from_white_alpha(110),
+            line: Color32::from_white_alpha(50),
+            accent: if self.dark { self.accent } else { Color32::WHITE },
+            ..PRESETS.iter().copied().find(|t| t.id == "graphite").unwrap_or(PRESETS[0])
+        }
+    }
+
     /// Backdrop colour for a page header, derived from its artwork.
     pub fn wash(&self, artwork: Color32) -> Color32 {
         let mut h = Hsva::from(artwork);

@@ -31,6 +31,11 @@ pub fn enabled() -> bool {
     crate::os::MOBILE || std::env::var_os("SPOTIFAST_REMOTE").is_some()
 }
 
+/// `SPOTIFAST_REMOTE=look` only watches: trying the interface then cannot disturb anyone's music.
+pub fn look_only() -> bool {
+    std::env::var_os("SPOTIFAST_REMOTE").is_some_and(|v| v == "look")
+}
+
 #[derive(Clone)]
 pub struct RemoteLink(mpsc::UnboundedSender<(String, Value)>);
 
