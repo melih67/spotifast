@@ -11,6 +11,7 @@ use super::text::{Weight::*, line};
 use super::widgets::{self, *};
 use super::{App, Panel, View, shell};
 use crate::model::{Command, Track, Visual};
+use crate::theme::mix;
 use crate::{images, os, remote};
 
 /// Below this width the phone layout is used; computers never get this narrow.
@@ -167,7 +168,7 @@ impl App {
         let t = self.theme;
         let r = ui.max_rect();
         let p = ui.painter().clone();
-        let color = track.cover.as_deref().and_then(images::color).map_or(t.raised, |c| t.wash(c));
+        let color = track.cover.as_deref().and_then(images::color).map_or(t.raised, |c| mix(t.wash(c), t.raised, 0.35));
         p.rect_filled(r, rounding(10.0), color);
         let open = hit(ui, r, "open", "Open Now Playing");
         let art = Rect::from_min_size(r.min + Vec2::splat(8.0), Vec2::splat(r.height() - 16.0));
@@ -176,7 +177,7 @@ impl App {
         let x = art.right() + 11.0;
         let w = r.right() - x - 104.0;
         line(&track.title, 14.0, Semi, t.text).max(w).left(&p, Pos2::new(x, y - 9.5));
-        line(&track.artist_line(), 12.5, Regular, t.sub).max(w).left(&p, Pos2::new(x, y + 9.5));
+        line(&track.artist_line(), 12.5, Regular, mix(t.sub, t.text, 0.55)).max(w).left(&p, Pos2::new(x, y + 9.5));
         self.heart(ui, Pos2::new(r.right() - 74.0, y), &track.uri, 22.0, true);
         let ic = if self.is_playing() { icon::PAUSE } else { icon::PLAY };
         let mut b = IconButton::new(ic, "Play or pause", t.text).size(25.0);
