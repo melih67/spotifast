@@ -3,13 +3,13 @@
 use std::time::Instant;
 
 use eframe::egui::{
-    self, Area, Id, Order, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportCommand,
+    self, Area, Id, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportCommand,
 };
 use egui_phosphor::regular as icon;
 
 use super::text::{self, Weight::*, line};
 use super::widgets::{self, *};
-use super::{phone, App, Menu, MenuTarget, Panel, TOP_BAR, View};
+use super::{phone, touch, App, Menu, MenuTarget, Panel, TOP_BAR, View};
 use crate::model::{Card, Command, Kind, Repeat, Status, Track};
 use crate::theme::mix;
 
@@ -244,17 +244,18 @@ impl App {
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("library").max_rect(area));
         ui.set_clip_rect(area);
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ScrollArea::vertical().id_salt(("library", tab)).auto_shrink([false, false]).drag_to_scroll(phone::touch()).show_rows(
-            &mut ui,
-            row_h,
-            cards.len(),
-            |ui, range| {
-                for c in &cards[range] {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::hover());
-                    self.library_row(ui, r, c, compact);
-                }
-            },
-        );
+        let out = touch::scroll(("library", tab)).refresh(self.reloading()).show_viewport(&mut ui, |ui, view| {
+            let (all, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h * cards.len() as f32), Sense::hover());
+            let first = (view.min.y / row_h).max(0.0) as usize;
+            for (i, c) in cards.iter().enumerate().skip(first).take((view.height() / row_h) as usize + 2) {
+                let min = Pos2::new(all.left(), all.top() + i as f32 * row_h);
+                self.library_row(ui, Rect::from_min_size(min, Vec2::new(all.width(), row_h)), c, compact);
+            }
+        });
+        if out.refresh {
+            self.reload = Some(Instant::now());
+            self.send(Command::ReloadLibrary);
+        }
     }
 
     fn library_row(&mut self, ui: &Ui, r: Rect, c: &Card, compact: bool) {
@@ -269,7 +270,7 @@ impl App {
         }
         let art_x = if compact { row.center().x - 22.0 } else { row.left() + 7.0 };
         let art = Rect::from_min_size(Pos2::new(art_x, row.center().y - 21.0), Vec2::splat(42.0));
-        let shape = if c.kind == Kind::Artist { CoverShape::Circle } else { CoverShape::Rounded(5.0) };
+        let shape = if c.kind.is_round() { CoverShape::Circle } else { CoverShape::Rounded(5.0) };
         cover(ui, art, c.cover.as_deref(), shape, c.kind == Kind::Liked, &t);
         let live = self.is_context(&c.uri);
         if !compact {
@@ -278,7 +279,7 @@ impl App {
             let name = if live { t.accent } else { t.text };
             line(&c.name, 13.5, Medium, name).max(w).left(p, Pos2::new(x, row.center().y - 9.0));
             let sub = match c.kind {
-                Kind::Artist => "Artist".to_string(),
+                Kind::Artist | Kind::User => c.kind.label().to_string(),
                 Kind::Liked => text::count(c.count as usize, "song"),
                 Kind::Album => c.subtitle.clone(),
                 Kind::Playlist if c.count == 0 => c.subtitle.clone(),
@@ -452,7 +453,8 @@ impl App {
         }
         let colors = if has { (t.text, t.base) } else { (t.hover, t.faint) };
         if play_button(ui, at(0.0), 38.0 * scale, self.is_playing(), "play", colors).clicked() && has {
-            self.send(Command::TogglePlay);
+            phone::tick();
+            self.toggle();
         }
         let mut b = IconButton::new(icon::SKIP_FORWARD, "Next", t.text).size(20.0 * scale).enabled(has);
         b.fill = true;
@@ -565,7 +567,7 @@ impl App {
         let t = self.theme;
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let queue = self.queue.clone();
-        ScrollArea::vertical().id_salt("queue").auto_shrink([false, false]).drag_to_scroll(phone::touch()).show(ui, |ui| {
+        touch::scroll("queue").show(ui, |ui| {
             let heading = |ui: &mut Ui, label: &str| {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::hover());
                 line(label, 13.0, Semi, t.text)
@@ -653,76 +655,7 @@ impl App {
         let Some(menu) = self.menu.take() else { return };
         let t = self.theme;
 
-        type Act = Box<dyn FnOnce(&mut App)>;
-        let mut items: Vec<Option<(&str, String, Act)>> = Vec::new();
-        let mut item = |icon, label: &str, act: Act| items.push(Some((icon, label.to_string(), act)));
-        let link_of = |uri: &str| {
-            let mut parts = uri.split(':').skip(1);
-            format!("https://open.spotify.com/{}/{}", parts.next().unwrap_or(""), parts.next().unwrap_or(""))
-        };
-        let copy = |uri: &str| -> Act {
-            let (url, ctx) = (link_of(uri), ctx.clone());
-            Box::new(move |a| {
-                ctx.copy_text(url);
-                a.toast("Link copied", false);
-            })
-        };
-        match &menu.target {
-            MenuTarget::Devices => {
-                for d in &self.devices {
-                    let id = d.id.clone();
-                    item(icon::SPEAKER_HIGH, &d.name, Box::new(move |a| a.send(Command::Transfer(id))));
-                }
-                if self.devices.is_empty() {
-                    let ctx = ctx.clone();
-                    item(icon::ARROW_SQUARE_OUT, "Open the Spotify app", Box::new(move |_| {
-                        ctx.open_url(egui::OpenUrl::new_tab("https://open.spotify.com"));
-                    }));
-                }
-            }
-            MenuTarget::Track { track, context } => {
-                let tr = track.clone();
-                let cx = context.clone();
-                item(icon::PLAY, "Play", Box::new(move |a| a.play_track(&tr, cx.as_deref())));
-                let uri = track.uri.clone();
-                item(icon::QUEUE, "Add to queue", Box::new(move |a| a.send(Command::AddToQueue(vec![uri]))));
-                let uri = track.uri.clone();
-                let label = if self.liked.contains(&uri) { "Remove from Liked Songs" } else { "Save to Liked Songs" };
-                item(icon::HEART, label, Box::new(move |a| a.toggle_like(&uri)));
-                let uri = track.uri.clone();
-                item(icon::BROADCAST, "Start song radio", Box::new(move |a| a.send(Command::PlayRadio(uri))));
-                items.push(None);
-                for artist in track.artists.iter().filter(|a| !a.uri.is_empty()).take(3) {
-                    let uri = artist.uri.clone();
-                    let label = if track.artists.len() == 1 { "Go to artist".into() } else { format!("Go to {}", artist.name) };
-                    items.push(Some((icon::USER, label, Box::new(move |a| a.open_uri(&uri)))));
-                }
-                if !track.album.uri.is_empty() {
-                    let uri = track.album.uri.clone();
-                    items.push(Some((icon::VINYL_RECORD, "Go to album".into(), Box::new(move |a| a.open_uri(&uri)))));
-                }
-                items.push(None);
-                items.push(Some((icon::LINK, "Copy song link".into(), copy(&track.uri))));
-            }
-            MenuTarget::Card(card) => {
-                let uri = card.uri.clone();
-                item(icon::PLAY, "Play", Box::new(move |a| a.send(Command::Play { context: uri, track: None })));
-                if card.kind != Kind::Artist {
-                    let uri = card.uri.clone();
-                    item(icon::SHUFFLE, "Shuffle play", Box::new(move |a| a.send(Command::PlayShuffled(uri))));
-                }
-                let uri = card.uri.clone();
-                item(icon::ARROW_RIGHT, "Open", Box::new(move |a| a.open_uri(&uri)));
-                if let Some(page) = self.pages.get(&card.uri).filter(|p| !p.tracks.is_empty() && p.tracks.len() <= 100) {
-                    let uris = page.tracks.iter().map(|t| t.uri.clone()).collect();
-                    item(icon::QUEUE, "Add all to queue", Box::new(move |a| a.send(Command::AddToQueue(uris))));
-                }
-                if card.kind != Kind::Liked {
-                    items.push(None);
-                    items.push(Some((icon::LINK, "Copy link".into(), copy(&card.uri))));
-                }
-            }
-        }
+        let items = self.menu_items(ctx, &menu.target);
 
         let height: f32 = items.iter().map(|i| if i.is_some() { 36.0 } else { 9.0 }).sum::<f32>() + 12.0;
         let size = Vec2::new(244.0, height);
@@ -732,7 +665,7 @@ impl App {
             if menu.pos.y + size.y > screen.bottom() { (menu.pos.y - size.y).max(screen.top()) } else { menu.pos.y },
         );
         let rect = Rect::from_min_size(min, size);
-        let mut action: Option<Act> = None;
+        let mut action: Option<super::sheets::Act> = None;
         Area::new(Id::new("menu")).order(Order::Foreground).fixed_pos(min).show(ctx, |ui| {
             let (_, bg) = ui.allocate_exact_size(size, Sense::click());
             let p = ui.painter().clone();
@@ -742,7 +675,7 @@ impl App {
             let _ = bg;
             let mut y = rect.top() + 6.0;
             for entry in items {
-                let Some((ic, label, act)) = entry else {
+                let Some(super::sheets::Item { icon: ic, label, act, on, .. }) = entry else {
                     p.hline(rect.left() + 12.0..=rect.right() - 12.0, y + 4.0, Stroke::new(1.0_f32, t.line));
                     y += 9.0;
                     continue;
@@ -752,8 +685,8 @@ impl App {
                 if resp.hovered() {
                     p.rect_filled(r, rounding(6.0), t.hover);
                 }
-                glyph(&p, Pos2::new(r.left() + 18.0, r.center().y), ic, 17.0, t.sub, false);
-                line(&label, 13.0, Medium, t.text)
+                glyph(&p, Pos2::new(r.left() + 18.0, r.center().y), ic, 17.0, if on { t.accent } else { t.sub }, on);
+                line(&label, 13.0, Medium, if on { t.accent } else { t.text })
                     .max(r.width() - 46.0)
                     .left(&p, Pos2::new(r.left() + 36.0, r.center().y));
                 if resp.clicked() {

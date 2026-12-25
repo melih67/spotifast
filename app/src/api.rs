@@ -86,7 +86,7 @@ fn list_cover(a: &ListAttributes) -> Option<String> {
 }
 
 /// Strip the markup Spotify puts in playlist descriptions.
-fn plain_text(s: &str) -> String {
+pub(crate) fn plain_text(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_tag = false;
     for ch in s.chars() {
@@ -117,6 +117,7 @@ fn track_from(uri: String, t: &pb::Track, added_at: i64) -> Track {
         duration_ms: t.duration().max(0) as u64,
         explicit: t.explicit(),
         added_at,
+        ..Default::default()
     }
 }
 
@@ -150,7 +151,7 @@ impl Api {
         format!("spotify:user:{}:collection", self.username)
     }
 
-    async fn get_json(&self, endpoint: &str) -> Result<Value, Error> {
+    pub(crate) async fn get_json(&self, endpoint: &str) -> Result<Value, Error> {
         let bytes = self.session.spclient().request_as_json(&Method::GET, endpoint, None, None).await?;
         serde_json::from_slice(&bytes).map_err(|e| Error::internal(e))
     }
@@ -389,7 +390,7 @@ impl Api {
             .flatten()
             .filter_map(|c| c["uri"].as_str())
             .map(|u| if u.ends_with(":collection") { self.liked_uri() } else { u.to_string() })
-            .filter(|u| Kind::of(u).is_some() && seen.insert(u.clone()))
+            .filter(|u| Kind::of(u).is_some_and(|k| k != Kind::User) && seen.insert(u.clone()))
             .take(24)
             .collect();
         let of = |kind| uris.iter().filter(|u| Kind::of(u) == Some(kind)).cloned().collect::<Vec<_>>();
@@ -461,7 +462,7 @@ impl Api {
             Some(Kind::Album) => self.album(uri).await,
             Some(Kind::Artist) => self.artist(uri).await,
             Some(Kind::Liked) => self.liked().await,
-            None => bail!("cannot open {uri}"),
+            Some(Kind::User) | None => bail!("cannot open {uri}"),
         }
     }
 
@@ -479,10 +480,19 @@ impl Api {
             items.extend(all.into_iter().skip(known).map(|u| (u, 0)));
         }
         let (tracks, owner) = tokio::join!(self.tracks(items), self.user_name(list.owner_username()));
-        let tracks = tracks?;
+        let mut tracks = tracks?;
+        // Songs that are gone from Spotify are missing from `tracks`, so both lists advance on their own.
+        let mut entries = list.contents.items.iter();
+        for t in &mut tracks {
+            match entries.find(|i| i.uri() == t.uri) {
+                Some(i) => t.uid = i.attributes.item_id().iter().map(|b| format!("{b:02x}")).collect(),
+                None => break,
+            }
+        }
         Ok(Page {
             uri: uri.to_string(),
             kind: Kind::Playlist,
+            editable: list.capabilities.can_edit_items(),
             name: list.attributes.name().to_string(),
             description: plain_text(list.attributes.description()),
             by: vec![Link { uri: format!("spotify:user:{}", list.owner_username()), name: owner }],
@@ -550,7 +560,15 @@ impl Api {
             }
         }
         uris.truncate(MAX_RELEASES);
-        let (tracks, releases) = tokio::join!(self.tracks(top), self.album_cards(&uris));
+        let (tracks, releases, overview) =
+            tokio::join!(self.tracks(top), self.album_cards(&uris), self.artist_overview(uri));
+        let (artist, top) = match overview {
+            Ok((info, top)) => (Some(info), top),
+            Err(e) => {
+                log::warn!("artist overview: {e:#}");
+                Default::default()
+            }
+        };
         let mut releases = releases?;
         for r in &mut releases {
             r.group = match group_of.get(&r.card.uri).copied() {
@@ -566,8 +584,9 @@ impl Api {
             kind: Kind::Artist,
             name: a.name().to_string(),
             cover: largest(&a.portrait_group.image).or_else(|| largest(&a.portrait)),
-            tracks: tracks?,
+            tracks: if top.is_empty() { tracks? } else { top },
             releases,
+            artist,
             ..Default::default()
         })
     }
@@ -575,8 +594,9 @@ impl Api {
     // ───────────── search ─────────────
 
     pub async fn search(&self, query: &str) -> Result<SearchResults> {
-        match self.search_catalogue(query).await {
-            Ok(r) => Ok(r),
+        let (found, people) = tokio::join!(self.search_catalogue(query), self.people(query));
+        match found {
+            Ok(r) => Ok(SearchResults { people: people.unwrap_or_default(), ..r }),
             Err(e) => {
                 // The persisted query hash can be retired at any time; tracks still resolve.
                 log::warn!("catalogue search failed, falling back to tracks only: {e:#}");
@@ -587,19 +607,16 @@ impl Api {
         }
     }
 
-    async fn search_catalogue(&self, query: &str) -> Result<SearchResults> {
+    /// Ask one of the queries of Spotify's own apps, which the server knows by their hash.
+    pub(crate) async fn gql(&self, name: &str, hash: &str, variables: Value) -> Result<Value> {
         let token = self.session.login5().auth_token().await.map_err(err("auth"))?;
         let client_token = self.session.spclient().client_token().await.map_err(err("client token"))?;
         let body = json!({
-            "operationName": "searchDesktop",
-            "variables": {
-                "searchTerm": query, "offset": 0, "limit": 20, "numberOfTopResults": 5,
-                "includeAudiobooks": false, "includeArtistHasConcertsField": false,
-                "includePreReleases": false, "includeLocalConcertsField": false, "includeAuthors": false,
-            },
-            "extensions": {"persistedQuery": {"version": 1, "sha256Hash": SEARCH_HASH}},
+            "operationName": name,
+            "variables": variables,
+            "extensions": {"persistedQuery": {"version": 1, "sha256Hash": hash}},
         });
-        let v: Value = self
+        Ok(self
             .http
             .post("https://api-partner.spotify.com/pathfinder/v2/query")
             .bearer_auth(&token.access_token)
@@ -610,6 +627,16 @@ impl Api {
             .await?
             .error_for_status()?
             .json()
+            .await?)
+    }
+
+    async fn search_catalogue(&self, query: &str) -> Result<SearchResults> {
+        let v = self
+            .gql("searchDesktop", SEARCH_HASH, json!({
+                "searchTerm": query, "offset": 0, "limit": 20, "numberOfTopResults": 5,
+                "includeAudiobooks": false, "includeArtistHasConcertsField": false,
+                "includePreReleases": false, "includeLocalConcertsField": false, "includeAuthors": false,
+            }))
             .await?;
         let root = &v["data"]["searchV2"];
         if !root.is_object() {
@@ -628,6 +655,7 @@ impl Api {
             artists: list("artists").iter().filter_map(|i| gql_card(&i["data"])).collect(),
             albums: list("albumsV2").iter().filter_map(|i| gql_card(&i["data"])).collect(),
             playlists: list("playlists").iter().filter_map(|i| gql_card(&i["data"])).collect(),
+            people: Vec::new(),
         })
     }
 
@@ -793,7 +821,7 @@ impl Api {
     }
 }
 
-fn gql_image(sources: &Value) -> Option<String> {
+pub(crate) fn gql_image(sources: &Value) -> Option<String> {
     sources
         .as_array()?
         .iter()
@@ -802,7 +830,7 @@ fn gql_image(sources: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-fn gql_artists(v: &Value) -> Vec<Link> {
+pub(crate) fn gql_artists(v: &Value) -> Vec<Link> {
     v["items"]
         .as_array()
         .into_iter()
@@ -813,7 +841,7 @@ fn gql_artists(v: &Value) -> Vec<Link> {
         .collect()
 }
 
-fn gql_track(d: &Value) -> Option<Track> {
+pub(crate) fn gql_track(d: &Value) -> Option<Track> {
     let album = &d["albumOfTrack"];
     Some(Track {
         uri: d["uri"].as_str().filter(|u| u.starts_with("spotify:track:"))?.into(),
@@ -826,11 +854,11 @@ fn gql_track(d: &Value) -> Option<Track> {
         cover: gql_image(&album["coverArt"]["sources"]),
         duration_ms: d["duration"]["totalMilliseconds"].as_u64().unwrap_or(0),
         explicit: d["contentRating"]["label"].as_str() == Some("EXPLICIT"),
-        added_at: 0,
+        ..Default::default()
     })
 }
 
-fn gql_card(d: &Value) -> Option<Card> {
+pub(crate) fn gql_card(d: &Value) -> Option<Card> {
     let uri = d["uri"].as_str()?.to_string();
     let name = || d["name"].as_str().map(str::to_string);
     match d["__typename"].as_str()? {
@@ -978,5 +1006,7 @@ mod tests {
         assert_eq!(Kind::of("spotify:user:123:collection"), Some(Kind::Liked));
         assert_eq!(Kind::of("spotify:album:abc"), Some(Kind::Album));
         assert_eq!(Kind::of("spotify:show:abc"), None);
+        assert_eq!(Kind::of("spotify:user:abc"), Some(Kind::User));
+        assert_eq!(Kind::of("spotify:user:abc:playlist:def"), None);
     }
 }

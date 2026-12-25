@@ -1,13 +1,17 @@
 //! The window: application state, navigation, input handling and layout. The views live in the
 //! submodules as further `impl App` blocks.
 
+mod feeds;
+mod island;
 mod nowplaying;
 mod pace;
 mod pages;
 mod phone;
 mod settings;
+mod sheets;
 mod shell;
 mod text;
+mod touch;
 mod tracks;
 mod tv;
 mod visuals;
@@ -25,7 +29,7 @@ use eframe::egui::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::model::{
-    AudioDevice, Card, Command, Event, Kind, Library, Lyrics, Page, Player, QueueEntry, Repeat, SearchResults,
+    AudioDevice, Card, Command, Credits, Event, Feed, Kind, Library, Lyrics, Page, Player, QueueEntry, Repeat, SearchResults,
     Settings, Status, Track, Visual,
 };
 use crate::soloist::Setup;
@@ -43,6 +47,8 @@ pub enum View {
     Home,
     Search,
     Page(String),
+    /// A page of shelves, see `Feed`
+    Feed(String),
     Settings,
     /// Phones and televisions only
     Library,
@@ -132,7 +138,12 @@ pub struct App {
     library: Arc<Library>,
     recent: Vec<Card>,
     pages: HashMap<String, Arc<Page>>,
+    /// Being fetched again
+    feed_loading: HashSet<String>,
     page_errors: HashMap<String, String>,
+    feeds: HashMap<String, Arc<Feed>>,
+    feed_errors: HashMap<String, String>,
+    credits: HashMap<String, Arc<Credits>>,
     liked_uri: Option<String>,
     liked: HashSet<String>,
     lyrics: HashMap<String, Option<Arc<Lyrics>>>,
@@ -160,6 +171,24 @@ pub struct App {
     home_tint: Option<Color32>,
     menu: Option<Menu>,
     device_menu: bool,
+    dialog: Option<sheets::Dialog>,
+    raised: sheets::Raised,
+    /// The dialog for a new playlist has just been opened
+    focus_name: bool,
+    /// The Now Playing view of phones, which can be dragged
+    sheet: touch::Sheet,
+    island: island::Island,
+    swipe: phone::Swipe,
+    /// What to play once there is a device for it
+    wanted: Option<Command>,
+    /// A page to open outside of the app
+    open_link: Option<String>,
+    /// The user has said where the music should play
+    place_known: bool,
+    /// When the library was asked for again
+    reload: Option<Instant>,
+    /// When the sleep timer ends
+    sleep: Option<Instant>,
     toasts: Vec<Toast>,
     accent_input: String,
 
@@ -167,6 +196,11 @@ pub struct App {
     engine_error: Option<String>,
     pairing_code: Option<crate::auth::Pairing>,
     tv: tv::Tv,
+    has_island: bool,
+    /// How much of the page is behind the clock and the back button
+    lead: f32,
+    /// Colour at the top of the page, for what is above it on phones
+    strip: Option<Color32>,
     /// Whether the phone layout is in use
     phone: bool,
     /// Whether the phone's Now Playing view shows the lyrics
@@ -216,7 +250,11 @@ impl App {
             library: Default::default(),
             recent: Vec::new(),
             pages: HashMap::new(),
+            feed_loading: HashSet::new(),
             page_errors: HashMap::new(),
+            feeds: HashMap::new(),
+            feed_errors: HashMap::new(),
+            credits: HashMap::new(),
             liked_uri: None,
             liked: HashSet::new(),
             lyrics: HashMap::new(),
@@ -241,12 +279,26 @@ impl App {
             home_tint: None,
             menu: None,
             device_menu: false,
+            dialog: None,
+            raised: Default::default(),
+            focus_name: false,
+            sheet: Default::default(),
+            island: Default::default(),
+            swipe: Default::default(),
+            wanted: None,
+            open_link: None,
+            place_known: false,
+            reload: None,
+            sleep: None,
             toasts: Vec::new(),
             session_error: None,
             engine_error: None,
             setup: None,
             pairing_code: None,
             tv: Default::default(),
+            has_island: false,
+            strip: None,
+            lead: 0.0,
             phone: false,
             words: false,
             started: Instant::now(),
@@ -263,6 +315,10 @@ impl App {
 
     fn toast(&mut self, text: impl Into<String>, error: bool) {
         let text = text.into();
+        if self.phone && self.has_island {
+            self.island.say(&text, error);
+            return;
+        }
         self.toasts.retain(|t| t.text != text);
         self.toasts.push(Toast { text, error, at: Instant::now() });
         if self.toasts.len() > 3 {
@@ -293,7 +349,13 @@ impl App {
                 }
             }
             Event::Queue(q) => self.queue = q,
-            Event::Library(l) => self.library = l,
+            Event::Library(l) => {
+                self.library = l;
+                self.reload = None;
+                if !self.feeds.contains_key("home") && !self.feed_loading.contains("home") {
+                    self.load_feed("home");
+                }
+            }
             Event::Recent(r) => self.recent = r,
             Event::Page(p) => {
                 self.page_errors.remove(&p.uri);
@@ -306,6 +368,18 @@ impl App {
             Event::PageFailed { uri, error } => {
                 self.page_errors.insert(uri, error);
             }
+            Event::Feed(f) => {
+                self.feed_errors.remove(&f.key);
+                self.feed_loading.remove(&f.key);
+                self.feeds.insert(f.key.clone(), f);
+            }
+            Event::FeedFailed { key, error } => {
+                self.feed_loading.remove(&key);
+                self.feed_errors.insert(key, error);
+            }
+            Event::Credits(c) => {
+                self.credits.insert(c.uri.clone(), Arc::new(c));
+            }
             Event::Search(r) => {
                 if r.query == self.search.submitted {
                     self.search.loading = false;
@@ -315,7 +389,9 @@ impl App {
             Event::Lyrics { uri, lyrics } => {
                 self.lyrics.insert(uri, lyrics.map(Arc::new));
             }
-            Event::Devices(d) => self.devices = d,
+            Event::Devices(d) => {
+                self.devices = d;
+            }
             Event::Pairing(p) => self.pairing_code = p,
             Event::Session(e) => self.session_error = e,
             Event::EngineError(e) => self.engine_error = Some(e),
@@ -350,7 +426,7 @@ impl App {
             "queue" => self.panel = Some(Panel::Queue),
             "lyrics" => self.panel = Some(Panel::Lyrics),
             u if u.starts_with("spotify:track:") => self.send(Command::Play { context: uri, track: None }),
-            u if Kind::of(u).is_some() => self.open(View::Page(uri)),
+            u if Kind::of(u).is_some() => self.open_uri(&uri),
             _ => self.toast("That link cannot be opened here", true),
         }
     }
@@ -368,8 +444,10 @@ impl App {
     }
 
     fn open_uri(&mut self, uri: &str) {
-        if Kind::of(uri).is_some() {
-            self.open(View::Page(uri.to_string()));
+        match Kind::of(uri) {
+            Some(Kind::User) => self.open(View::Feed(uri.to_string())),
+            Some(_) => self.open(View::Page(uri.to_string())),
+            None => {}
         }
     }
 
@@ -399,7 +477,15 @@ impl App {
                     self.build = crate::soloist::build_info();
                 }
             }
-            View::Home => self.send(Command::LoadRecent),
+            View::Feed(key) => {
+                let key = key.clone();
+                self.load_feed(&key);
+            }
+            View::Home => {
+                self.send(Command::LoadRecent);
+                self.load_feed("home");
+            }
+            View::Search if !self.feeds.contains_key("browse") => self.load_feed("browse"),
             View::Search | View::Library => {}
         }
     }
@@ -434,27 +520,48 @@ impl App {
         c.uri == uri || (self.liked_uri.as_deref() == Some(uri) && c.name == "Liked Songs")
     }
 
-    fn play_context(&mut self, uri: &str) {
-        if self.is_context(uri) && self.player.track.is_some() {
+    /// Pause, or go on with the current song.
+    fn toggle(&mut self) {
+        if self.is_playing() {
             self.send(Command::TogglePlay);
         } else {
-            self.send(Command::Play { context: uri.to_string(), track: None });
+            self.start(Command::Resume);
+        }
+    }
+
+    /// Tell what colour the page begins with, `scrolled` that far away.
+    fn begins_with(&mut self, color: Color32, scrolled: f32) {
+        self.strip = Some(crate::theme::mix(color, self.theme.surface, (scrolled / 160.0).clamp(0.0, 1.0)));
+    }
+
+    fn reloading(&self) -> bool {
+        self.reload.is_some_and(|at| at.elapsed() < Duration::from_secs(15))
+    }
+
+    fn play_context(&mut self, uri: &str) {
+        if self.is_context(uri) && self.player.track.is_some() {
+            self.toggle();
+        } else {
+            self.start(Command::Play { context: uri.to_string(), track: None });
         }
     }
 
     fn play_track(&mut self, track: &Track, context: Option<&str>) {
         if self.pending.is_none() && self.is_current(&track.uri) && context.is_none_or(|c| self.is_context(c)) {
-            self.send(Command::TogglePlay);
+            self.toggle();
             return;
         }
-        self.pending = Some((track.clone(), Instant::now()));
-        self.send(match context {
+        let play = match context {
             Some(c) => Command::Play { context: c.into(), track: Some(track.uri.clone()) },
             None => Command::Play { context: track.uri.clone(), track: None },
-        });
+        };
+        if self.start(play) {
+            self.pending = Some((track.clone(), Instant::now()));
+        }
     }
 
     fn toggle_like(&mut self, uri: &str) {
+        phone::tick();
         let liked = !self.liked.contains(uri);
         if liked {
             self.liked.insert(uri.to_string());
@@ -623,7 +730,7 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         if pressed(Modifiers::NONE, Key::Escape) {
-            if self.menu.take().is_none() && !std::mem::take(&mut self.device_menu) {
+            if !self.close_dialog() && self.menu.take().is_none() && !std::mem::take(&mut self.device_menu) {
                 self.fullscreen = false;
             }
         }
@@ -802,6 +909,7 @@ impl App {
             View::Home => self.home(ui),
             View::Search => self.search_view(ui),
             View::Page(uri) => self.page(ui, &uri),
+            View::Feed(key) => self.feed_view(ui, &key),
             View::Settings => self.settings_view(ui),
             View::Library => self.library_view(ui),
         }
@@ -825,15 +933,28 @@ impl App {
                 return;
             }
             // Slides up over the rest; the rest is skipped entirely once covered.
-            let open = ctx.animate_bool_with_time(egui::Id::new("fullscreen"), self.fullscreen, 0.16);
+            let open = match self.phone {
+                true => self.sheet.step(ctx, self.fullscreen),
+                false => ctx.animate_bool_with_time(egui::Id::new("fullscreen"), self.fullscreen, 0.16),
+            };
+            touch::cover(ctx, open > 0.0);
             if open < 1.0 {
                 if self.phone { self.phone_layout(ui, area) } else { self.layout(ui, area) }
             }
+            touch::cover(ctx, false);
             if open > 0.0 {
                 self.now_playing(ui, open);
             }
         });
+        self.dialogs(ctx);
+        if let Some(url) = self.open_link.take() {
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
         self.show_menu(ctx);
+        self.has_island = self.phone && island::Island::exists(ctx);
+        if self.phone {
+            self.show_island(ctx);
+        }
         self.show_toasts(ctx);
 
         if self.search.edited.is_some_and(|t| t.elapsed() > Duration::from_millis(280)) {
@@ -901,6 +1022,8 @@ impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         if os::is_tv() {
             self.tv_input(ctx, input);
+        } else if phone::touch() {
+            touch::input(ctx, input);
         }
     }
 

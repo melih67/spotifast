@@ -224,7 +224,7 @@ pub fn audio_devices() -> Vec<AudioDevice> {
         Ok((&devices)
             .into_iter()
             .flatten()
-            .filter_map(|d| Some(AudioDevice { id: d.get_id().ok()?, name: d.get_friendlyname().ok()? }))
+            .filter_map(|d| Some(AudioDevice { id: d.get_id().ok()?, name: d.get_friendlyname().ok()?, ..Default::default() }))
             .collect())
     };
     list().unwrap_or_else(|e| {

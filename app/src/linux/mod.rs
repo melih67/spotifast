@@ -139,7 +139,7 @@ pub fn audio_devices() -> Vec<AudioDevice> {
     sinks
         .iter()
         .filter_map(|s| {
-            Some(AudioDevice { id: s["name"].as_str()?.into(), name: s["description"].as_str()?.into() })
+            Some(AudioDevice { id: s["name"].as_str()?.into(), name: s["description"].as_str()?.into(), ..Default::default() })
         })
         .collect()
 }

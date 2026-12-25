@@ -1,13 +1,13 @@
 //! iPhones and iPads.
 
 use std::cell::{Cell, OnceCell};
-use std::sync::atomic::{AtomicPtr, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol};
-use objc2::{ClassType, DeclaredClass, declare_class, msg_send_id, mutability, sel};
+use objc2::{ClassType, DeclaredClass, class, declare_class, msg_send, msg_send_id, mutability, sel};
 use objc2_foundation::{MainThreadMarker, NSRunLoop, NSRunLoopCommonModes, NSString};
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use objc2_ui_kit::{UIScreen, UIView};
@@ -109,6 +109,99 @@ pub fn insets(ctx: &egui::Context) -> [f32; 4] {
     let Some(view) = (unsafe { VIEW.load(Ordering::Acquire).as_ref() }) else { return [0.0; 4] };
     let free = view.safeAreaInsets();
     [free.left, free.top, free.right, free.bottom].map(|v| v as f32 / ctx.zoom_factor())
+}
+
+/// Points between the two ears of phones with a notch; it became smaller with the iPhone 13.
+pub fn notch_width() -> Option<f32> {
+    static WIDTH: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    *WIDTH.get_or_init(|| {
+        let model = std::env::var("SIMULATOR_MODEL_IDENTIFIER").ok().or_else(|| {
+            // SAFETY: plain C data that `uname` fills with terminated text.
+            let info = unsafe {
+                let mut info: libc::utsname = std::mem::zeroed();
+                (libc::uname(&mut info) == 0).then_some(info)
+            }?;
+            Some(unsafe { std::ffi::CStr::from_ptr(info.machine.as_ptr()) }.to_string_lossy().into_owned())
+        })?;
+        let major: u32 = model.strip_prefix("iPhone")?.split(',').next()?.parse().ok()?;
+        Some(if major >= 14 { 162.0 } else { 210.0 })
+    })
+}
+
+pub fn tick() {
+    thread_local! {
+        static TAPS: Option<Retained<NSObject>> = {
+            // SAFETY: a class of UIKit without arguments to its initialiser, used on the main thread.
+            MainThreadMarker::new().map(|_| unsafe { msg_send_id![class!(UISelectionFeedbackGenerator), new] })
+        };
+    }
+    TAPS.with(|taps| {
+        if let Some(taps) = taps {
+            let _: () = unsafe { msg_send![taps, selectionChanged] };
+        }
+    });
+}
+
+/// Ask for the half minute iOS gives to apps that finish something after another one was opened.
+pub fn keep_running() {
+    const GRANTED: Duration = Duration::from_secs(28);
+    static TASK: AtomicUsize = AtomicUsize::new(0);
+    fn end() {
+        let task = TASK.swap(0, Ordering::AcqRel);
+        if task != 0 {
+            // SAFETY: may be called from any thread, with an identifier that was given out once.
+            unsafe {
+                let app: Retained<NSObject> = msg_send_id![class!(UIApplication), sharedApplication];
+                let _: () = msg_send![&app, endBackgroundTask: task];
+            }
+        }
+    }
+    end();
+    // The system closes apps that are still at it when their time is up.
+    let expired = block2::RcBlock::new(end);
+    // SAFETY: as above; the system copies the block.
+    let task: usize = unsafe {
+        let app: Retained<NSObject> = msg_send_id![class!(UIApplication), sharedApplication];
+        msg_send![&app, beginBackgroundTaskWithExpirationHandler: &*expired]
+    };
+    TASK.store(task, Ordering::Release);
+    std::thread::spawn(move || {
+        std::thread::sleep(GRANTED);
+        // Unless another one took its place.
+        if TASK.load(Ordering::Acquire) == task {
+            end();
+        }
+    });
+}
+
+/// The system's menu for sending a link to someone. False if it cannot be shown.
+pub fn share(url: &str) -> bool {
+    // SAFETY: null, or the view retained when the window was made. Everything below is UIKit on the main
+    // thread, with the argument types its headers give.
+    unsafe {
+        let Some(view) = VIEW.load(Ordering::Acquire).as_ref() else { return false };
+        let link: Option<Retained<NSObject>> = msg_send_id![class!(NSURL), URLWithString: &*NSString::from_str(url)];
+        let Some(link) = link else { return false };
+        let items: Retained<NSObject> = msg_send_id![class!(NSArray), arrayWithObject: &*link];
+        let nothing: Option<&NSObject> = None;
+        let menu: Option<Retained<NSObject>> = msg_send_id![
+            msg_send_id![class!(UIActivityViewController), alloc],
+            initWithActivityItems: &*items,
+            applicationActivities: nothing
+        ];
+        let window: Option<Retained<NSObject>> = msg_send_id![view, window];
+        let (Some(menu), Some(window)) = (menu, window) else { return false };
+        let root: Option<Retained<NSObject>> = msg_send_id![&window, rootViewController];
+        let Some(root) = root else { return false };
+        // iPads show it as a bubble that needs to know where it points.
+        let bubble: Option<Retained<NSObject>> = msg_send_id![&menu, popoverPresentationController];
+        if let Some(bubble) = bubble {
+            let _: () = msg_send![&bubble, setSourceView: view];
+        }
+        let done: *const block2::Block<dyn Fn()> = std::ptr::null();
+        let _: () = msg_send![&root, presentViewController: &*menu, animated: true, completion: done];
+        true
+    }
 }
 
 pub fn is_tv() -> bool {

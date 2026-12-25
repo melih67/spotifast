@@ -9,8 +9,8 @@ use egui_phosphor::regular as icon;
 
 use super::text::{Weight::*, line};
 use super::widgets::{self, *};
-use super::{App, Panel, View, shell};
-use crate::model::{Command, Track, Visual};
+use super::{App, Panel, View, shell, touch};
+use crate::model::{Command, DeviceKind, Track, Visual};
 use crate::theme::mix;
 use crate::{images, os, remote};
 
@@ -26,6 +26,81 @@ pub fn pad() -> f32 {
     if PHONE.load(Ordering::Relaxed) { 16.0 } else { 28.0 }
 }
 
+/// Space covered by the camera and the system's bars: left, top, right, bottom. On a computer
+/// `SPOTIFAST_SCREEN=notch` or `island` pretends to be such a phone, for trying the layout.
+pub fn insets(ctx: &egui::Context) -> [f32; 4] {
+    match pretend() {
+        Some(_) => [0.0, 47.0, 0.0, 34.0],
+        None => os::insets(ctx),
+    }
+}
+
+fn pretend() -> Option<&'static str> {
+    static SCREEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    SCREEN.get_or_init(|| std::env::var("SPOTIFAST_SCREEN").ok()).as_deref()
+}
+
+/// What the camera takes from the top of the screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cutout {
+    None,
+    Notch { width: f32, height: f32 },
+    Island { width: f32, height: f32, top: f32 },
+}
+
+pub fn cutout(ctx: &egui::Context) -> Cutout {
+    const ISLAND: Cutout = Cutout::Island { width: 126.0, height: 37.0, top: 11.0 };
+    match pretend() {
+        Some("island") => return ISLAND,
+        Some(_) => return Cutout::Notch { width: 162.0, height: 34.0 },
+        None => {}
+    }
+    #[cfg(target_os = "ios")]
+    {
+        let zoom = ctx.zoom_factor();
+        let scaled = |v: f32| v / zoom;
+        return match os::notch_width() {
+            // Phones with an island leave more room above than any with a notch.
+            _ if insets(ctx)[1] >= scaled(54.0) => {
+                Cutout::Island { width: scaled(126.0), height: scaled(37.0), top: scaled(11.0) }
+            }
+            Some(width) if insets(ctx)[1] > scaled(30.0) => Cutout::Notch { width: scaled(width), height: scaled(33.0) },
+            _ => Cutout::None,
+        };
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = ctx;
+        Cutout::None
+    }
+}
+
+/// A light tap from the phone, for things that happen under a finger.
+pub fn tick() {
+    #[cfg(target_os = "ios")]
+    os::tick();
+}
+
+/// Whether the system has a menu for sending links to people and apps.
+pub const CAN_SHARE: bool = cfg!(target_os = "ios");
+
+pub fn share(app: &mut App, url: &str) {
+    #[cfg(target_os = "ios")]
+    if os::share(url) {
+        return;
+    }
+    let _ = url;
+    app.toast("This phone cannot share links", true);
+}
+
+/// A sideways push through the songs.
+#[derive(Default)]
+pub(super) struct Swipe {
+    /// Where the picture is, 0 at rest
+    at: f32,
+    held: bool,
+}
+
 /// Whether the app is used with fingers, which cannot hover and scroll by dragging.
 pub fn touch() -> bool {
     remote::enabled() && !os::is_tv()
@@ -34,7 +109,7 @@ pub fn touch() -> bool {
 impl App {
     /// Choose between the layouts; returns the part of the screen that is free to use.
     pub(super) fn fit(&mut self, ctx: &egui::Context) -> Rect {
-        let [left, top, right, bottom] = os::insets(ctx);
+        let [left, top, right, bottom] = insets(ctx);
         let screen = ctx.screen_rect();
         self.phone = screen.width() < PHONE_WIDTH && !os::is_tv();
         PHONE.store(self.phone, Ordering::Relaxed);
@@ -48,6 +123,12 @@ impl App {
     pub(super) fn phone_layout(&mut self, ui: &mut Ui, area: Rect) {
         let t = self.theme;
         ui.painter().rect_filled(ui.max_rect(), 0.0, t.base);
+        // First, so that it wins over rows that go sideways.
+        let edge = self.edge_swipe(ui, area);
+        // The page's colour goes on behind the clock and the buttons above it.
+        let strip = self.strip.take().unwrap_or(if self.panel.is_some() { t.base } else { t.surface });
+        let above = Rect::from_min_max(ui.max_rect().min, Pos2::new(ui.max_rect().right(), area.top() + 57.0));
+        ui.painter().rect_filled(above, 0.0, strip);
         let tabs = Rect::from_min_max(Pos2::new(area.left(), area.bottom() - TABS), area.max);
         let mut bottom = tabs.top();
         let mut mini = None;
@@ -56,17 +137,25 @@ impl App {
             mini = Some(Rect::from_min_max(Pos2::new(area.left() + 8.0, bottom + 3.0), Pos2::new(area.right() - 8.0, tabs.top() - 3.0)));
         }
         let mut top = area.top();
+        let header = Rect::from_min_size(area.min, Vec2::new(area.width(), 56.0));
+        // Pages begin behind the clock; only their back button stays in place.
+        let over = self.panel.is_none() && matches!(self.view, View::Page(_) | View::Feed(_));
+        self.lead = if over { area.top() - ui.max_rect().top() } else { 0.0 };
+        let lead = self.lead;
         let mut region = |ui: &mut Ui, name: &str, rect: Rect, f: &mut dyn FnMut(&mut Self, &mut Ui)| {
             let mut child = ui.new_child(UiBuilder::new().id_salt(name).max_rect(rect));
             child.set_clip_rect(rect.intersect(ui.clip_rect()));
             f(self, &mut child);
         };
-        let header = Rect::from_min_size(area.min, Vec2::new(area.width(), 56.0));
-        region(ui, "header", header, &mut |a, ui| {
-            if a.phone_header(ui) {
-                top += 56.0;
-            }
-        });
+        if over {
+            top -= lead;
+        } else {
+            region(ui, "header", header, &mut |a, ui| {
+                if a.phone_header(ui) {
+                    top += 56.0;
+                }
+            });
+        }
         let content = Rect::from_min_max(Pos2::new(area.left(), top), Pos2::new(area.right(), bottom));
         region(ui, "content", content, &mut |a, ui| {
             ui.painter().rect_filled(content, 0.0, t.surface);
@@ -75,10 +164,40 @@ impl App {
                 None => a.content(ui),
             }
         });
+        if over {
+            region(ui, "header", header, &mut |a, ui| {
+                a.phone_header(ui);
+            });
+        }
         if let Some(rect) = mini {
             region(ui, "mini", rect, &mut |a, ui| a.mini_player(ui));
         }
         region(ui, "tabs", tabs, &mut |a, ui| a.tab_bar(ui));
+        if let Some((k, y)) = edge {
+            let c = Pos2::new(area.left() - 24.0 + 54.0 * k, y);
+            let p = ui.painter();
+            p.circle_filled(c, 21.0, mix(t.raised, t.text, if k >= 1.0 { 1.0 } else { 0.12 }));
+            glyph(p, c, icon::CARET_LEFT, 20.0, if k >= 1.0 { t.base } else { t.text }, false);
+        }
+    }
+
+    /// Pushing in from the left edge goes back, as everywhere on iPhones. Android does this itself.
+    fn edge_swipe(&mut self, ui: &Ui, area: Rect) -> Option<(f32, f32)> {
+        const FAR: f32 = 76.0;
+        if cfg!(target_os = "android") || (self.back.is_empty() && self.panel.is_none()) {
+            return None;
+        }
+        let edge = Rect::from_min_size(area.min, Vec2::new(24.0, area.height()));
+        let d = touch::drag_if(ui, ui.id().with("edge"), edge, touch::Axis::X, |total| total > 0.0)?;
+        if d.up {
+            if d.total > FAR || d.speed > 500.0 {
+                tick();
+                self.go_back();
+            }
+            return None;
+        }
+        let y = ui.input(|i| i.pointer.latest_pos()).map_or(area.center().y, |p| p.y);
+        Some(((d.total / FAR).clamp(0.0, 1.0), y))
     }
 
     /// Back button and search field. False when the view does without a header.
@@ -94,8 +213,10 @@ impl App {
                 self.search_field(ui, field);
                 true
             }
-            View::Page(_) => {
-                let b = IconButton::new(icon::ARROW_LEFT, "Back", t.text).size(22.0);
+            View::Page(_) | View::Feed(_) => {
+                // Readable on any picture behind it.
+                ui.painter().circle_filled(Pos2::new(r.left() + 28.0, r.center().y), 17.0, fade(t.base, 0.45));
+                let b = IconButton::new(icon::ARROW_LEFT, "Back", t.text).size(20.0);
                 if b.show(ui, Pos2::new(r.left() + 28.0, r.center().y), "back", &t).clicked() {
                     self.go_back();
                 }
@@ -125,6 +246,9 @@ impl App {
 
     /// What Android's back button and the arrow in the header do. False when there is nowhere to go.
     pub(super) fn go_back(&mut self) -> bool {
+        if self.close_dialog() {
+            return true;
+        }
         if std::mem::take(&mut self.device_menu) || self.menu.take().is_some() || self.panel.take().is_some() || std::mem::take(&mut self.fullscreen) {
             return true;
         }
@@ -157,10 +281,96 @@ impl App {
             glyph(ui.painter(), Pos2::new(cell.center().x, cell.top() + 21.0), ic, 24.0, c, on);
             line(label, 10.5, Medium, c).center(ui.painter(), Pos2::new(cell.center().x, cell.top() + 43.0));
             if resp.clicked() {
+                tick();
+                let again = on || self.view == view;
                 self.panel = None;
+                if view == View::Search && again {
+                    self.focus_search(ui.ctx());
+                }
                 self.open(view);
             }
         }
+    }
+
+    /// Open the keyboard for the search field. What is in it is selected, so typing replaces it.
+    fn focus_search(&mut self, ctx: &egui::Context) {
+        use egui::text::{CCursor, CCursorRange};
+        let id = shell::search_id();
+        ctx.memory_mut(|m| m.request_focus(id));
+        let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+        let end = CCursor::new(self.search.text.chars().count());
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), end)));
+        egui::TextEdit::store_state(ctx, id, state);
+    }
+
+    /// The device that makes the sound.
+    fn sounding(&self) -> Option<&crate::model::AudioDevice> {
+        self.devices.iter().find(|d| d.active)
+    }
+
+    // ───────────── where the music plays ─────────────
+
+    /// Start playing something. Asks first when nothing is ready to play, or when the sound would come
+    /// from a device elsewhere without anyone having said so. Returns false then.
+    pub(super) fn start(&mut self, play: Command) -> bool {
+        let known = self.place_known || self.sounding().is_some_and(|d| d.kind == DeviceKind::Phone);
+        if touch() && !remote::look_only() && !(known && self.sounding().is_some()) {
+            self.wanted = Some(play);
+            self.open_device_menu(Pos2::ZERO);
+            return false;
+        }
+        self.send(play);
+        true
+    }
+
+    /// `None` is this phone. Only Spotify's own app is given the music, so that is opened for a moment;
+    /// it goes on playing in the background while this app is used.
+    pub(super) fn play_on(&mut self, device: Option<String>) {
+        self.place_known = true;
+        let play = self.wanted.take();
+        if device.is_none() {
+            let uri = match &play {
+                Some(Command::Play { track: Some(track), .. }) => track.clone(),
+                Some(Command::Play { context, .. } | Command::PlayShuffled(context)) => context.clone(),
+                _ => self.current().map(|t| t.uri.clone()).unwrap_or_default(),
+            };
+            let link = if uri.is_empty() { "https://open.spotify.com".into() } else { super::sheets::web_link(&uri) };
+            self.open_link = Some(link);
+            #[cfg(target_os = "ios")]
+            os::keep_running();
+        }
+        self.send(Command::PlayOn { device, play: play.map(Box::new) });
+    }
+
+    /// Push the current song aside for the next one. Returns how far to draw it from its place.
+    fn song_swipe(&mut self, ui: &Ui, id: &str, rect: Rect) -> f32 {
+        let far = (rect.width() * 0.24).min(110.0);
+        if let Some(d) = touch::drag(ui, ui.id().with(id), rect, touch::Axis::X) {
+            self.swipe.held = !d.up;
+            self.swipe.at = d.total;
+            if d.up && (d.total.abs() > far || d.speed.abs() > 700.0) && d.speed * d.total >= 0.0 {
+                tick();
+                let next = d.total < 0.0;
+                if next {
+                    // Shown at once instead of when the player answers.
+                    if let Some(e) = self.queue.first() {
+                        self.pending = Some((e.track.clone(), std::time::Instant::now()));
+                    }
+                }
+                self.send(if next { Command::Next } else { Command::Prev });
+                // The new song comes in from the other side.
+                self.swipe.at = if next { rect.width() * 0.6 } else { -rect.width() * 0.6 };
+            }
+        }
+        if !self.swipe.held && self.swipe.at != 0.0 {
+            let dt = ui.input(|i| i.stable_dt).min(0.05);
+            self.swipe.at *= (-dt * 14.0).exp();
+            if self.swipe.at.abs() < 0.5 {
+                self.swipe.at = 0.0;
+            }
+            ui.ctx().request_repaint();
+        }
+        self.swipe.at
     }
 
     fn mini_player(&mut self, ui: &mut Ui) {
@@ -171,13 +381,36 @@ impl App {
         let color = track.cover.as_deref().and_then(images::color).map_or(t.raised, |c| mix(t.wash(c), t.raised, 0.35));
         p.rect_filled(r, rounding(10.0), color);
         let open = hit(ui, r, "open", "Open Now Playing");
+        if let Some(d) = touch::drag_if(ui, ui.id().with("lift"), r, touch::Axis::Y, |total| total < 0.0) {
+            let up = touch::Drag { moved: -d.moved, total: -d.total, speed: -d.speed, up: d.up };
+            if let Some(open) = self.sheet.follow(up, ui.ctx().screen_rect().height()) {
+                self.fullscreen = open;
+            }
+        }
+        let shift = if self.sheet.at > 0.0 { 0.0 } else { self.song_swipe(ui, "mini_swipe", r) };
         let art = Rect::from_min_size(r.min + Vec2::splat(8.0), Vec2::splat(r.height() - 16.0));
         cover(ui, art, track.cover.as_deref(), CoverShape::Rounded(5.0), false, &t);
         let y = r.center().y;
         let x = art.right() + 11.0;
         let w = r.right() - x - 104.0;
-        line(&track.title, 14.0, Semi, t.text).max(w).left(&p, Pos2::new(x, y - 9.5));
-        line(&track.artist_line(), 12.5, Regular, mix(t.sub, t.text, 0.55)).max(w).left(&p, Pos2::new(x, y + 9.5));
+        let words = p.with_clip_rect(Rect::from_min_max(Pos2::new(x - 4.0, r.top()), Pos2::new(x + w + 4.0, r.bottom())));
+        let k = 1.0 - (shift.abs() / 140.0).min(0.8);
+        let soft = mix(t.sub, t.text, 0.55);
+        let x = x + shift * 0.8;
+        match self.sounding().filter(|d| d.kind != DeviceKind::Phone).map(|d| d.name.clone()) {
+            // The sound comes from elsewhere, which must not be a surprise.
+            Some(device) => {
+                let song = format!("{} • {}", track.title, track.artist_line());
+                line(&song, 14.0, Semi, fade(t.text, k)).max(w).left(&words, Pos2::new(x, y - 9.5));
+                let accent = fade(mix(t.accent, t.text, 0.15), k);
+                glyph(&words, Pos2::new(x + 7.0, y + 9.5), icon::SPEAKER_HIGH, 14.0, accent, true);
+                line(&device, 12.5, Medium, accent).max(w - 18.0).left(&words, Pos2::new(x + 18.0, y + 9.5));
+            }
+            None => {
+                line(&track.title, 14.0, Semi, fade(t.text, k)).max(w).left(&words, Pos2::new(x, y - 9.5));
+                line(&track.artist_line(), 12.5, Regular, fade(soft, k)).max(w).left(&words, Pos2::new(x, y + 9.5));
+            }
+        }
         self.heart(ui, Pos2::new(r.right() - 74.0, y), &track.uri, 22.0, true);
         let ic = if self.is_playing() { icon::PAUSE } else { icon::PLAY };
         let mut b = IconButton::new(ic, "Play or pause", t.text).size(25.0);
@@ -188,7 +421,8 @@ impl App {
         p.rect_filled(bar, rounding(1.0), fade(t.text, 0.18));
         p.rect_filled(Rect::from_min_size(bar.min, Vec2::new(bar.width() * done.min(1.0), 2.0)), rounding(1.0), t.text);
         if toggle.clicked() {
-            self.send(Command::TogglePlay);
+            tick();
+            self.toggle();
         } else if open.clicked() {
             self.fullscreen = true;
         }
@@ -198,7 +432,7 @@ impl App {
 
     pub(super) fn now_playing_phone(&mut self, ui: &mut Ui, rect: Rect) {
         let t = self.theme;
-        let [_, inset_top, _, inset_bottom] = os::insets(ui.ctx());
+        let [_, inset_top, _, inset_bottom] = insets(ui.ctx());
         let track = self.current().cloned();
         let art = self.backdrop(ui, rect, track.as_ref());
         let side = 24.0;
@@ -234,14 +468,20 @@ impl App {
 
             // Where it plays, lyrics and queue
             let low = foot - 28.0;
-            let ids: Vec<&str> = self.devices.iter().map(|d| d.name.as_str()).collect();
-            let name = if ids.len() == 1 { ids[0].to_string() } else { "Devices".to_string() };
-            let l = line(&name, 13.0, Medium, t.sub).max(rect.width() * 0.45);
+            let (name, c) = match self.sounding() {
+                Some(d) => (d.name.clone(), t.accent),
+                None => ("Choose where to play".to_string(), t.sub),
+            };
+            let l = line(&name, 13.0, Medium, c).max(rect.width() * 0.42);
             let hit_area = Rect::from_min_size(Pos2::new(left - 6.0, low - 20.0), Vec2::new(l.width(&p) + 40.0, 40.0));
-            glyph(&p, Pos2::new(left + 9.0, low), icon::DEVICES, 20.0, t.sub, false);
+            glyph(&p, Pos2::new(left + 9.0, low), icon::DEVICES, 20.0, c, false);
             l.left(&p, Pos2::new(left + 27.0, low));
             if hit(ui, hit_area, "devices", "Choose a device").clicked() {
                 self.open_device_menu(Pos2::new(left, low - 20.0));
+            }
+            let more = IconButton::new(icon::DOTS_THREE, "More", t.sub).size(26.0);
+            if more.show(ui, Pos2::new(rect.right() - side - 102.0, low), "ph_more", &t).clicked() {
+                self.open_track_menu(Pos2::ZERO, track, None);
             }
             let words = IconButton::new(icon::MICROPHONE_STAGE, "Lyrics", t.sub).size(22.0).on(self.words, t.accent);
             if words.show(ui, Pos2::new(rect.right() - side - 56.0, low), "ph_lyrics", &t).clicked() {
@@ -284,6 +524,7 @@ impl App {
         }
         let mut size = (r.width() - 48.0).min(r.height());
         let mut center = r.center();
+        center.x += self.song_swipe(ui, "picture_swipe", r);
         match visual {
             Visual::Lyrics => {}
             Visual::Halo => {

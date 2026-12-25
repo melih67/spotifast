@@ -2,15 +2,16 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, Id, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, Vec2};
+use eframe::egui::{self, Color32, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use egui_phosphor::regular as icon;
 
 use super::text::{self, Weight::*, line};
 use super::widgets::{self, *};
 use super::phone::{self, pad};
-use super::{App, List, Sort};
+use super::sheets::{Dialog, wide_picture};
+use super::{App, List, Menu, MenuTarget, Sort, touch};
 use crate::images;
-use crate::model::{Command, Kind, Page, Track};
+use crate::model::{ArtistInfo, Card, Command, Kind, Page, Track};
 use crate::theme::mix;
 
 const PINNED: f32 = 58.0;
@@ -120,7 +121,8 @@ impl App {
         let cover_size = if rect.width() < 700.0 || rect.height() < 520.0 { 150.0 } else { 204.0 };
         let stacked = rect.width() < NARROW;
         let cover_size = if stacked { 196.0 } else { cover_size };
-        let header_h = if stacked { cover_size + 206.0 } else { cover_size + 56.0 + 82.0 };
+        let lead = self.lead;
+        let header_h = lead + if stacked { cover_size + 206.0 } else { cover_size + 56.0 + 82.0 };
         let column_h = if artist { 48.0 } else { COLUMN_HEAD + 8.0 };
         let table_h = visible as f32 * row_h;
         let more_h = if artist && page.tracks.len() > ARTIST_TOP { 44.0 } else { 0.0 };
@@ -146,14 +148,22 @@ impl App {
         let moved = self.list_keys(ui, &page, visible);
 
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        let out = ScrollArea::vertical().id_salt(("page", uri)).auto_shrink([false, false]).drag_to_scroll(phone::touch()).show_viewport(ui, |ui, view| {
+        let tail_id = Id::new(("tail", uri));
+        let tail_h = ui.ctx().data(|d| d.get_temp::<f32>(tail_id)).unwrap_or(0.0);
+        let total = total + tail_h;
+        let out = touch::scroll(("page", uri)).refresh(false).show_viewport(ui, |ui, view| {
             ui.set_height(total);
             let origin = ui.min_rect().min;
             let w = rect.width();
             let head = Rect::from_min_size(origin, Vec2::new(w, header_h));
             if view.min.y < header_h + 180.0 {
                 let area = Rect::from_min_size(origin, Vec2::new(w, header_h + 150.0));
-                widgets::wash(ui.painter(), area, tint, t.surface);
+                // Pulled down, the page begins below the top of the screen.
+                let above = Rect::from_min_max(Pos2::new(area.left(), area.top() - 500.0), Pos2::new(area.right(), area.top()));
+                if !(stacked && page.artist.as_ref().is_some_and(|a| a.header.is_some())) {
+                    ui.painter().rect_filled(above, 0.0, tint);
+                    widgets::wash(ui.painter(), area, tint, t.surface);
+                }
             }
             if view.min.y < header_h {
                 self.page_header(ui, head, &page, cover_size);
@@ -221,12 +231,28 @@ impl App {
                     let sub = if r.year > 0 { format!("{} • {}", r.year, r.group) } else { r.group.clone() };
                     self.card(ui, cell, &r.card, &sub);
                 }
+                y += releases.len().div_ceil(grid.columns) as f32 * (grid.height + 8.0);
+            }
+            if let Some(info) = page.artist.as_ref().filter(|_| y < ui.clip_rect().bottom() + 600.0) {
+                let area = Rect::from_min_size(Pos2::new(origin.x, y), Vec2::new(w, 10.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().id_salt("tail").max_rect(area));
+                child.spacing_mut().item_spacing = Vec2::ZERO;
+                self.artist_tail(&mut child, &page, info);
+                let h = child.min_rect().height();
+                if (h - tail_h).abs() > 0.5 {
+                    ui.ctx().data_mut(|d| d.insert_temp(tail_id, h));
+                    ui.ctx().request_repaint();
+                }
             }
         });
 
         // Once the header has scrolled away, keep the title, controls and column names in reach.
-        let scrolled = out.state.offset.y;
-        let pinned = ui.ctx().animate_bool_with_time(Id::new(("pinned", uri)), scrolled > header_h - PINNED, 0.12);
+        if out.refresh {
+            self.send(Command::ReloadPage(uri.to_string()));
+        }
+        let scrolled = out.offset;
+        self.begins_with(tint, scrolled);
+        let pinned = ui.ctx().animate_bool_with_time(Id::new(("pinned", uri)), scrolled > header_h - PINNED - lead - if lead > 0.0 { 70.0 } else { 0.0 }, 0.12);
         if pinned > 0.0 {
             self.pinned_header(ui, rect, &page, tint, pinned);
         }
@@ -267,11 +293,21 @@ impl App {
         let p = ui.painter().clone();
         let stacked = head.width() < NARROW;
         let left = if stacked { head.center().x - size * 0.5 } else { head.left() + pad() };
-        let art = Rect::from_min_size(Pos2::new(left, head.top() + if stacked { 24.0 } else { 32.0 }), Vec2::splat(size));
+        let art = Rect::from_min_size(Pos2::new(left, head.top() + self.lead + if stacked { 24.0 } else { 32.0 }), Vec2::splat(size));
         let shape = if page.kind == Kind::Artist { CoverShape::Circle } else { CoverShape::Rounded(8.0) };
         let radius = if page.kind == Kind::Artist { size * 0.5 } else { 8.0 };
-        widgets::shadow(&p, art, radius, 36, if t.dark { 120 } else { 60 });
-        cover(ui, art, page.cover.as_deref(), shape, page.kind == Kind::Liked, &t);
+        let photo = page.artist.as_ref().and_then(|a| a.header.as_deref()).filter(|_| stacked);
+        if let Some(url) = photo {
+            // As wide as the screen; it grows when the page is pulled down.
+            let top = head.top().min(ui.clip_rect().top());
+            let r = Rect::from_min_max(Pos2::new(head.left(), top), Pos2::new(head.right(), art.bottom() + 50.0));
+            wide_picture(ui, r, url, 0.0, &t);
+            let low = Rect::from_min_max(Pos2::new(r.left(), r.bottom() - 190.0), r.max + Vec2::new(0.0, 1.0));
+            widgets::gradient_v(&p, low, Color32::TRANSPARENT, t.surface);
+        } else {
+            widgets::shadow(&p, art, radius, 36, if t.dark { 120 } else { 60 });
+            cover(ui, art, page.cover.as_deref(), shape, page.kind == Kind::Liked, &t);
+        }
 
         let (x, w) = match stacked {
             true => (head.left() + pad(), head.width() - pad() * 2.0),
@@ -305,7 +341,12 @@ impl App {
         if let Some(y) = page.year {
             meta.push(y.to_string());
         }
-        if page.kind == Kind::Artist {
+        if let Some(info) = page.artist.as_ref().filter(|a| a.monthly_listeners > 0) {
+            meta.push(format!("{} monthly listeners", text::thousands(info.monthly_listeners)));
+            if info.rank > 0 {
+                meta.push(format!("#{} in the world", info.rank));
+            }
+        } else if page.kind == Kind::Artist {
             meta.push(text::count(page.releases.len(), "release"));
         } else {
             meta.push(text::count(page.tracks.len(), "song"));
@@ -320,7 +361,10 @@ impl App {
             y -= 26.0;
         }
         y -= title_size * 0.5 - 4.0;
-        line(&page.name, title_size, Display, t.text).max(w).left(&p, Pos2::new(x - title_size * 0.04, y));
+        let name_w = line(&page.name, title_size, Display, t.text).max(w - 34.0).left(&p, Pos2::new(x - title_size * 0.04, y));
+        if page.artist.as_ref().is_some_and(|a| a.verified) {
+            glyph(&p, Pos2::new(x + name_w + 18.0, y + title_size * 0.06), icon::SEAL_CHECK, 22.0, t.accent, true);
+        }
         y -= title_size * 0.5 + 12.0;
         if !stacked {
             line(page.kind.label(), 13.0, Semi, t.text).left(&p, Pos2::new(x, y));
@@ -339,16 +383,41 @@ impl App {
             r.clicked()
         };
         if page.kind != Kind::Artist && action(ui, icon::SHUFFLE, "Shuffle play") {
-            self.send(Command::PlayShuffled(page.uri.clone()));
+            self.start(Command::PlayShuffled(page.uri.clone()));
         }
+        let card = Card {
+            uri: page.uri.clone(),
+            kind: page.kind,
+            name: page.name.clone(),
+            subtitle: page.by.first().map(|b| b.name.clone()).unwrap_or_default(),
+            cover: page.cover.clone(),
+            count: page.tracks.len() as u32,
+        };
+        if self.can_save(&card) {
+            let saved = self.is_saved(&page.uri);
+            let label = match (page.kind, saved) {
+                (Kind::Artist, true) => "Stop following",
+                (Kind::Artist, false) => "Follow",
+                (_, true) => "Remove from your library",
+                (_, false) => "Add to your library",
+            };
+            let b = IconButton::new(if saved { icon::CHECK_CIRCLE } else { icon::PLUS_CIRCLE }, label, t.sub).size(25.0);
+            if b.on(saved, t.accent).show(ui, Pos2::new(x, y), "save", &t).clicked() {
+                self.set_saved(&card, !saved);
+            }
+            x += 44.0;
+        }
+        let mut action = |ui: &Ui, ic, label| {
+            let r = IconButton::new(ic, label, t.sub).size(23.0).show(ui, Pos2::new(x, y), label, &t);
+            x += 44.0;
+            r.clicked()
+        };
         if (1..=100).contains(&page.tracks.len()) && action(ui, icon::QUEUE, "Add all to queue") {
             self.send(Command::AddToQueue(page.tracks.iter().map(|t| t.uri.clone()).collect()));
         }
-        if page.kind != Kind::Liked && action(ui, icon::LINK, "Copy link") {
-            let mut parts = page.uri.split(':').skip(1);
-            let (kind, id) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-            ui.ctx().copy_text(format!("https://open.spotify.com/{kind}/{id}"));
-            self.toast("Link copied", false);
+        if action(ui, icon::DOTS_THREE, "More") {
+            let at = Pos2::new(x - 60.0, y + 16.0);
+            self.menu = Some(Menu { pos: at, target: MenuTarget::Card(card), opened: std::time::Instant::now() });
         }
         if page.kind != Kind::Artist && page.tracks.len() > 8 {
             let field = Rect::from_min_size(Pos2::new(head.right() - pad() - 220.0, y - 18.0), Vec2::new(220.0, 36.0));
@@ -369,17 +438,31 @@ impl App {
     fn pinned_header(&mut self, ui: &mut Ui, rect: Rect, page: &Page, tint: Color32, k: f32) {
         let t = self.theme;
         let artist = page.kind == Kind::Artist;
-        let h = PINNED + if artist { 0.0 } else { COLUMN_HEAD };
+        // Phones have the back button here already, so the play button changes sides.
+        let lead = self.lead;
+        let small = lead > 0.0 || rect.width() < NARROW;
+        let columns = !artist && !small;
+        let h = lead + PINNED + if columns { COLUMN_HEAD } else { 0.0 };
         let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), h));
         ui.interact(bar, ui.id().with("pinned"), Sense::CLICK);
         ui.set_opacity(k);
         let p = ui.painter().clone();
         p.rect_filled(bar, 0.0, mix(tint, t.surface, 0.55));
-        if !artist {
+        if columns {
             p.rect_filled(Rect::from_min_max(Pos2::new(bar.left(), bar.top() + PINNED), bar.max), 0.0, t.surface);
         }
         p.hline(bar.x_range(), bar.bottom(), Stroke::new(1.0_f32, t.line));
-        let y = bar.top() + PINNED * 0.5;
+        let y = bar.top() + lead + PINNED * 0.5;
+        if small {
+            let live = self.is_context(&page.uri) && self.is_playing();
+            let at = Pos2::new(bar.right() - pad() - 19.0, y);
+            if play_button(ui, at, 38.0, live, "play_pinned", (t.accent, t.on_accent)).clicked() {
+                self.play_context(&page.uri);
+            }
+            line(&page.name, 17.0, Display, t.text).max(at.x - bar.left() - 92.0).left(&p, Pos2::new(bar.left() + 56.0, y));
+            ui.set_opacity(1.0);
+            return;
+        }
         let live = self.is_context(&page.uri) && self.is_playing();
         if play_button(ui, Pos2::new(bar.left() + pad() + 18.0, y), 38.0, live, "play_pinned", (t.accent, t.on_accent)).clicked() {
             self.play_context(&page.uri);
@@ -391,7 +474,7 @@ impl App {
             let field = Rect::from_min_size(Pos2::new(bar.right() - pad() - 220.0, y - 17.0), Vec2::new(220.0, 34.0));
             self.filter_field(ui, field, "pinned");
         }
-        if !artist {
+        if columns {
             let r = Rect::from_min_size(
                 Pos2::new(bar.left() + pad() - 8.0, bar.top() + PINNED),
                 Vec2::new(bar.width() - pad() * 2.0 + 16.0, COLUMN_HEAD),
@@ -454,15 +537,126 @@ impl App {
         l.selected = None;
     }
 
+    /// Songs can be pushed aside: to the right to queue them, to the left to like them. Returns where
+    /// the row is now.
+    fn row_swipe(&mut self, ui: &Ui, r: Rect, id: Id, track: &Track) -> Rect {
+        const FAR: f32 = 70.0;
+        if !touch::enabled() || !track.uri.starts_with("spotify:track:") {
+            return r;
+        }
+        let ctx = ui.ctx();
+        let drag = touch::drag(ui, id.with("swipe"), r, touch::Axis::X);
+        let shift = match drag {
+            Some(d) if !d.up => {
+                // It gives way less and less beyond the point where it does something.
+                let far = d.total.abs();
+                let x = d.total.signum() * if far > FAR { FAR + (far - FAR) * 0.25 } else { far };
+                let was = ctx.animate_value_with_time(id.with("at"), x, 0.0);
+                let _ = was;
+                let passed = far > FAR;
+                if ctx.data_mut(|m| std::mem::replace(m.get_temp_mut_or_default::<bool>(id.with("far")), passed)) != passed {
+                    phone::tick();
+                }
+                x
+            }
+            _ => ctx.animate_value_with_time(id.with("at"), 0.0, 0.16),
+        };
+        if let Some(d) = drag.filter(|d| d.up && d.total.abs() > FAR) {
+            ctx.data_mut(|m| m.insert_temp(id.with("far"), false));
+            if d.total > 0.0 {
+                self.send(Command::AddToQueue(vec![track.uri.clone()]));
+            } else {
+                self.toggle_like(&track.uri);
+            }
+        }
+        if shift.abs() > 0.5 {
+            let t = self.theme;
+            let k = (shift.abs() / FAR).min(1.0);
+            let color = mix(t.hover, t.accent, if k >= 1.0 { 1.0 } else { 0.0 });
+            let p = ui.painter();
+            p.rect_filled(r, rounding(6.0), color);
+            let (ic, x) = if shift > 0.0 { (icon::QUEUE, r.left() + 30.0) } else { (icon::HEART, r.right() - 30.0) };
+            let c = if k >= 1.0 { t.on_accent } else { t.text };
+            let liked = shift < 0.0 && self.liked.contains(&track.uri);
+            glyph(p, Pos2::new(x, r.center().y), ic, 18.0 + 5.0 * k, fade(c, k), liked);
+            let moved = r.translate(Vec2::new(shift, 0.0));
+            p.rect_filled(moved, rounding(6.0), t.surface);
+            return moved;
+        }
+        r
+    }
+
+    /// Below an artist's music: who they are and what goes with them.
+    fn artist_tail(&mut self, ui: &mut Ui, page: &Page, info: &ArtistInfo) {
+        let t = self.theme;
+        let w = ui.available_width();
+        for s in &info.shelves {
+            self.shelf(ui, &s.title, &s.cards);
+        }
+        if !info.concerts.is_empty() {
+            self.heading(ui, "On tour");
+            for (i, c) in info.concerts.iter().take(6).enumerate() {
+                let (r, _) = ui.allocate_exact_size(Vec2::new(w, 60.0), Sense::hover());
+                let r = r.shrink2(Vec2::new(pad() - 8.0, 1.0));
+                let resp = hit(ui, r, ("concert", i), &c.title);
+                let h = hover_t(ui, &resp);
+                let p = ui.painter();
+                p.rect_filled(r, rounding(8.0), fade(t.text, 0.07 * h));
+                let day = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.center().y - 22.0), Vec2::splat(44.0));
+                p.rect_filled(day, rounding(8.0), t.raised);
+                let date = chrono::NaiveDate::parse_from_str(c.date.get(..10).unwrap_or(""), "%Y-%m-%d").ok();
+                if let Some(d) = date {
+                    line(&d.format("%b").to_string(), 10.5, Semi, t.accent).center(p, day.center() - Vec2::new(0.0, 10.0));
+                    line(&d.format("%-d").to_string(), 17.0, Display, t.text).center(p, day.center() + Vec2::new(0.0, 7.0));
+                }
+                let x = day.right() + 12.0;
+                line(&c.title, 14.0, Medium, t.text).max(r.right() - x - 8.0).left(p, Pos2::new(x, r.center().y - 9.5));
+                line(&c.place, 12.5, Regular, t.sub).max(r.right() - x - 8.0).left(p, Pos2::new(x, r.center().y + 10.0));
+                if resp.clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(super::sheets::web_link(&c.uri)));
+                }
+            }
+        }
+        if info.about.is_empty() {
+            return;
+        }
+        self.heading(ui, "About");
+        let (r, _) = ui.allocate_exact_size(Vec2::new(w, 260.0), Sense::hover());
+        let card = r.shrink2(Vec2::new(pad(), 4.0));
+        let card = Rect::from_min_size(card.min, Vec2::new(card.width().min(560.0), card.height()));
+        let resp = hit(ui, card, "about", "About the artist");
+        if let Some(url) = info.header.as_deref().or(page.cover.as_deref()) {
+            wide_picture(ui, card, url, 14.0, &t);
+        }
+        let p = ui.painter();
+        p.rect_filled(card, rounding(14.0), Color32::from_black_alpha(120));
+        let x = card.left() + 18.0;
+        let inner = card.width() - 36.0;
+        if info.rank > 0 {
+            line(&format!("#{} in the world", info.rank), 13.0, Semi, Color32::WHITE).left(p, Pos2::new(x, card.top() + 24.0));
+        }
+        let listeners = format!("{} monthly listeners", text::thousands(info.monthly_listeners));
+        line(&listeners, 16.0, Semi, Color32::WHITE).max(inner).left(p, Pos2::new(x, card.bottom() - 78.0));
+        let mut job = egui::text::LayoutJob::simple(info.about.clone(), text::font(13.0, Regular), Color32::from_white_alpha(215), inner);
+        job.wrap.max_rows = 3;
+        let galley = p.layout_job(job);
+        p.galley(Pos2::new(x, card.bottom() - 62.0), galley, Color32::WHITE);
+        if resp.clicked() {
+            self.show_dialog(Dialog::About(page.uri.clone()));
+        }
+        ui.add_space(10.0);
+    }
+
     /// `slot` identifies the row on screen, `number` is what the first column shows.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn track_row(
         &mut self, ui: &Ui, r: Rect, track: &Track, slot: usize, number: usize, kind: Kind, context: Option<&str>, has_dates: bool,
     ) {
         let t = self.theme;
+        let id = ui.id().with(("row", slot, &track.uri));
+        let r = self.row_swipe(ui, r, id, track);
         let c = Columns::new(r, kind, has_dates);
         let y = r.center().y;
-        let id = ui.id().with(("row", slot, &track.uri));
         let resp = ui.interact(r, id, Sense::click());
         let resp = labelled(resp, egui::WidgetType::Button, &format!("{} by {}", track.title, track.artist_line()));
         let touch = phone::touch();
@@ -505,7 +699,9 @@ impl App {
             ax += 21.0;
         }
         let sub = if hovered { mix(t.sub, t.text, 0.5) } else { t.sub };
-        if touch {
+        if track.plays > 0 && context.is_some() {
+            line(&text::thousands(track.plays), 12.5, Num, sub).max(c.title_w - (ax - c.title)).left(p, Pos2::new(ax, ay));
+        } else if touch {
             // A finger aiming for the row must not land on an artist; the menu leads there.
             line(&track.artist_line(), 12.5, Regular, sub).max(c.title_w - (ax - c.title)).left(p, Pos2::new(ax, ay));
         } else {

@@ -11,7 +11,7 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::api::Api;
-use crate::model::{Card, Command, Event, Library, Page, Player, Settings, Status};
+use crate::model::{Feed, Kind, Card, Command, Event, Library, Page, Player, Settings, Status};
 use crate::os::media::MediaControls;
 use crate::remote::{self, RemoteLink};
 use crate::soloist::{self, LinkEvent, SoloistLink, Update};
@@ -126,6 +126,7 @@ struct Engine {
     resume: Option<u64>,
     /// The sign-in in progress; a new one replaces it
     login: Option<tokio::task::JoinHandle<()>>,
+    sleep: Option<tokio::task::JoinHandle<()>>,
     /// Track whose analysis was last asked for
     analysed: Option<String>,
 }
@@ -159,6 +160,7 @@ async fn run(
         resume: None,
         analysed: None,
         login: None,
+        sleep: None,
     };
     let mut visuals = tokio::time::interval(Duration::from_millis(500));
     let mut resync = tokio::time::interval(Duration::from_secs(30));
@@ -223,6 +225,7 @@ impl Engine {
                 self.publish();
             }
             LinkEvent::Notice(text) => self.events.error(text),
+            LinkEvent::Arrived(name) => self.events.toast(format!("Playing on {name}")),
             LinkEvent::Remote(state) => {
                 self.device = state.target;
                 self.player = state.player;
@@ -311,6 +314,9 @@ impl Engine {
             cmd,
             Command::ReloadLibrary
                 | Command::LoadPage(_)
+                | Command::ReloadPage(_)
+                | Command::LoadFeed(_)
+                | Command::LoadCredits(_)
                 | Command::LoadLyrics(_)
                 | Command::LoadRecent
                 | Command::LoadDevices
@@ -365,6 +371,19 @@ impl Engine {
                     }
                 });
             }
+            Command::Sleep(after) => {
+                if let Some(old) = self.sleep.take() {
+                    old.abort();
+                }
+                let link = self.link.clone();
+                self.sleep = after.map(|wait| {
+                    tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        link.command("pause", json!({}));
+                        events.toast("Good night. The sleep timer stopped the music");
+                    })
+                });
+            }
             Command::PlayRadio(track) => {
                 let device = self.device.clone();
                 tokio::spawn(async move {
@@ -400,7 +419,82 @@ impl Engine {
                     }
                 });
             }
+            Command::SetSaved { uri, saved } => {
+                tokio::spawn(async move {
+                    let kind = Kind::of(&uri).unwrap_or_default();
+                    match async { session.get().await?.set_saved(&uri, saved).await }.await {
+                        Ok(()) => {
+                            events.toast(match (kind, saved) {
+                                (Kind::Artist | Kind::User, true) => "Following",
+                                (Kind::Artist | Kind::User, false) => "No longer following",
+                                (_, true) => "Added to your library",
+                                (_, false) => "Removed from your library",
+                            });
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            refresh_library(&session, &events).await;
+                        }
+                        Err(e) => {
+                            events.error(format!("Spotify did not save that: {e}"));
+                            refresh_library(&session, &events).await;
+                        }
+                    }
+                });
+            }
+            Command::CreatePlaylist { name, tracks } => {
+                tokio::spawn(async move {
+                    let made = async {
+                        let api = session.get().await?;
+                        let uri = api.create_playlist(&name).await?;
+                        if !tracks.is_empty() {
+                            api.add_to_playlist(&uri, &tracks).await?;
+                        }
+                        anyhow::Ok(())
+                    };
+                    match made.await {
+                        Ok(()) => events.toast(format!("Created “{name}”")),
+                        Err(e) => events.error(format!("Could not create the playlist: {e}")),
+                    }
+                    refresh_library(&session, &events).await;
+                });
+            }
+            Command::AddToPlaylist { playlist, name, tracks } => {
+                tokio::spawn(async move {
+                    match async { session.get().await?.add_to_playlist(&playlist, &tracks).await }.await {
+                        Ok(()) => {
+                            events.toast(format!("Added to {name}"));
+                            reload_page(playlist, &session, &events).await;
+                        }
+                        Err(e) => events.error(format!("Could not add to {name}: {e}")),
+                    }
+                });
+            }
+            Command::RemoveFromPlaylist { playlist, uid } => {
+                tokio::spawn(async move {
+                    match async { session.get().await?.remove_from_playlist(&playlist, &uid).await }.await {
+                        Ok(()) => events.toast("Removed from this playlist"),
+                        Err(e) => events.error(format!("Could not remove the song: {e}")),
+                    }
+                    reload_page(playlist, &session, &events).await;
+                });
+            }
             Command::ReloadLibrary => load_library(session, events, false),
+            Command::ReloadPage(uri) => {
+                tokio::spawn(async move { reload_page(uri, &session, &events).await });
+            }
+            Command::LoadFeed(key) => {
+                tokio::spawn(load_feed(key, session, events));
+            }
+            Command::LoadCredits(uri) => {
+                tokio::spawn(async move {
+                    match async { session.get().await?.credits(&uri).await }.await {
+                        Ok(c) => events.emit(Event::Credits(c)),
+                        Err(e) => {
+                            events.error(format!("No credits for this song: {e}"));
+                            events.emit(Event::Credits(crate::model::Credits { uri, ..Default::default() }));
+                        }
+                    }
+                });
+            }
             Command::LoadPage(uri) => {
                 tokio::spawn(load_page(uri, session, events));
             }
@@ -420,6 +514,14 @@ impl Engine {
                         load_recent(&api, &lib, &events).await;
                     }
                 });
+            }
+            Command::PlayOn { device, play } => {
+                let play = match play.map(|p| *p) {
+                    Some(Command::Play { context, track }) => json!({"context": context, "track": track}),
+                    Some(Command::PlayShuffled(context)) => json!({"context": context, "shuffle": true}),
+                    _ => serde_json::Value::Null,
+                };
+                self.link.command("play_on", json!({"device": device, "play": play}));
             }
             Command::Transfer(to) => self.link.command("transfer", json!({"to": to})),
             // These arrive by themselves from a remote connection.
@@ -538,6 +640,53 @@ async fn refresh_liked(session: &Session, events: &Events) {
             events.emit(Event::Page(Arc::new(page)));
         }
         Err(e) => log::warn!("liked songs: {e:#}"),
+    }
+}
+
+async fn refresh_library(session: &Session, events: &Events) {
+    let Ok(api) = session.get().await else { return };
+    match api.library(store::load::<Library>("library").as_ref()).await {
+        Ok(lib) => {
+            store::save("library", &lib);
+            events.emit(Event::Library(Arc::new(lib)));
+        }
+        Err(e) => log::warn!("library: {e:#}"),
+    }
+}
+
+/// Fetch a page again after changing it.
+async fn reload_page(uri: String, session: &Session, events: &Events) {
+    // Reading right after writing may still answer with the old list.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    match async { session.get().await?.page(&uri).await }.await {
+        Ok(page) => {
+            store::save(&uri, &page);
+            events.emit(Event::Page(Arc::new(page)));
+        }
+        Err(e) => log::warn!("{uri}: {e:#}"),
+    }
+}
+
+/// The same for pages made of shelves. What friends listen to is never shown from the cache.
+async fn load_feed(key: String, session: Session, events: Events) {
+    let name = format!("feed-{key}");
+    let cached = if key == "friends" { None } else { store::load::<Feed>(&name) };
+    if let Some(feed) = &cached {
+        events.emit(Event::Feed(Arc::new(feed.clone())));
+    }
+    match async { session.get().await?.feed(&key).await }.await {
+        Ok(feed) => {
+            store::save(&name, &feed);
+            if cached.as_ref() != Some(&feed) {
+                events.emit(Event::Feed(Arc::new(feed)));
+            }
+        }
+        Err(e) => {
+            log::warn!("{key}: {e:#}");
+            if cached.is_none() {
+                events.emit(Event::FeedFailed { key, error: format!("{e}") });
+            }
+        }
     }
 }
 

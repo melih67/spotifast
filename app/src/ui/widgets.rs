@@ -156,6 +156,21 @@ pub fn chips(ui: &Ui, left_center: Pos2, labels: &[&str], selected: usize, t: &T
     clicked
 }
 
+/// Chips that go sideways under a finger when there is no room for all of them.
+pub fn chip_row(ui: &mut Ui, rect: Rect, labels: &[&str], selected: usize, t: &Theme) -> Option<usize> {
+    let mut clicked = None;
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("chips").max_rect(rect));
+    let margin = super::phone::pad();
+    super::touch::row("chips").show_viewport(&mut child, |ui, _| {
+        let min = ui.min_rect().min;
+        let width = labels.iter().map(|l| line(l, 12.5, Weight::Medium, t.text).width(ui.painter()) + 32.0).sum::<f32>();
+        ui.set_width(width + margin * 2.0 - 8.0);
+        ui.set_height(rect.height());
+        clicked = chips(ui, Pos2::new(min.x + margin, min.y + rect.height() * 0.5), labels, selected, t);
+    });
+    clicked
+}
+
 pub fn segmented(ui: &Ui, right_center: Pos2, labels: &[&str], selected: usize, id: &str, t: &Theme) -> Option<usize> {
     let widths: Vec<f32> =
         labels.iter().map(|l| line(l, 12.5, Weight::Medium, t.text).width(ui.painter()) + 24.0).collect();

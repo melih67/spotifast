@@ -116,6 +116,12 @@ pub struct Track {
     /// Unix seconds, 0 when unknown
     #[serde(default)]
     pub added_at: i64,
+    /// How often it was played, 0 when unknown
+    #[serde(default)]
+    pub plays: u64,
+    /// Identifies the entry in a playlist, which may hold a song twice
+    #[serde(default)]
+    pub uid: String,
 }
 
 impl Track {
@@ -131,6 +137,8 @@ pub enum Kind {
     Liked,
     Album,
     Artist,
+    /// A person
+    User,
 }
 
 impl Kind {
@@ -141,6 +149,7 @@ impl Kind {
             "album" => Some(Kind::Album),
             "artist" => Some(Kind::Artist),
             "user" if uri.ends_with(":collection") => Some(Kind::Liked),
+            "user" if parts.next().is_some_and(|name| !name.is_empty()) && parts.next().is_none() => Some(Kind::User),
             _ => None,
         }
     }
@@ -150,7 +159,13 @@ impl Kind {
             Kind::Playlist | Kind::Liked => "Playlist",
             Kind::Album => "Album",
             Kind::Artist => "Artist",
+            Kind::User => "Profile",
         }
+    }
+
+    /// Shown with a round picture.
+    pub fn is_round(self) -> bool {
+        matches!(self, Kind::Artist | Kind::User)
     }
 }
 
@@ -194,6 +209,95 @@ pub struct Page {
     /// Discography, artists only
     #[serde(default)]
     pub releases: Vec<Release>,
+    /// Whether the user may add and remove songs
+    #[serde(default)]
+    pub editable: bool,
+    #[serde(default)]
+    pub artist: Option<ArtistInfo>,
+}
+
+/// What an artist's page says besides the music.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ArtistInfo {
+    pub monthly_listeners: u64,
+    pub followers: u64,
+    /// Place among the most played artists of the world, 0 when not among them
+    pub rank: u32,
+    pub verified: bool,
+    pub about: String,
+    pub header: Option<String>,
+    /// Where most listeners are
+    pub cities: Vec<(String, u64)>,
+    pub links: Vec<Link>,
+    pub concerts: Vec<Concert>,
+    pub shelves: Vec<Shelf>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Concert {
+    pub uri: String,
+    pub title: String,
+    pub place: String,
+    pub date: String,
+}
+
+/// A titled row of covers or songs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Shelf {
+    pub title: String,
+    pub cards: Vec<Card>,
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+}
+
+/// A page made of shelves: home, a genre, a person, statistics and so on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Feed {
+    /// "home", "browse", "new", "friends", "top:0" to "top:2", or the URI of a person or genre
+    pub key: String,
+    pub title: String,
+    pub shelves: Vec<Shelf>,
+    #[serde(default)]
+    pub person: Option<Person>,
+    #[serde(default)]
+    pub genres: Vec<Genre>,
+    #[serde(default)]
+    pub activity: Vec<Activity>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Person {
+    pub card: Card,
+    pub followers: u64,
+    pub following: u64,
+    pub is_followed: bool,
+    pub is_me: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Genre {
+    pub uri: String,
+    pub name: String,
+    pub color: [u8; 3],
+    pub cover: Option<String>,
+}
+
+/// What a friend is or was listening to.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Activity {
+    pub friend: Card,
+    pub track: Track,
+    pub context: Link,
+    /// Unix seconds
+    pub at: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Credits {
+    pub uri: String,
+    /// Role such as "Producer", and who had it
+    pub roles: Vec<(String, Vec<Link>)>,
+    pub source: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -212,6 +316,7 @@ pub struct SearchResults {
     pub artists: Vec<Card>,
     pub albums: Vec<Card>,
     pub playlists: Vec<Card>,
+    pub people: Vec<Card>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -230,10 +335,22 @@ pub struct QueueEntry {
     pub track: Track,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AudioDevice {
     pub id: String,
     pub name: String,
+    pub kind: DeviceKind,
+    /// Whether the music comes out of it
+    pub active: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeviceKind {
+    #[default]
+    Speaker,
+    Computer,
+    Phone,
+    Tv,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -331,13 +448,26 @@ pub enum Command {
     /// Skip ahead to an entry of the current queue.
     SkipTo { uri: String, uid: String },
     PlayRadio(String),
+    /// Pause after this long; None calls it off.
+    Sleep(Option<std::time::Duration>),
     SetLiked { uri: String, liked: bool },
+    /// Save or drop an album or playlist, follow or leave an artist or person.
+    SetSaved { uri: String, saved: bool },
+    CreatePlaylist { name: String, tracks: Vec<String> },
+    AddToPlaylist { playlist: String, name: String, tracks: Vec<String> },
+    RemoveFromPlaylist { playlist: String, uid: String },
     ReloadLibrary,
     LoadPage(String),
+    /// The same without looking at the cache.
+    ReloadPage(String),
+    LoadFeed(String),
+    LoadCredits(String),
     LoadLyrics(String),
     LoadRecent,
     LoadDevices,
     /// Continue playback on another device (remote control only).
+    /// Play this, or go on with the current song, on a device. None is this phone once Spotify is open.
+    PlayOn { device: Option<String>, play: Option<Box<Command>> },
     Transfer(String),
     Search(String),
     Login,
@@ -352,6 +482,9 @@ pub enum Event {
     Library(Arc<Library>),
     Page(Arc<Page>),
     PageFailed { uri: String, error: String },
+    Feed(Arc<Feed>),
+    FeedFailed { key: String, error: String },
+    Credits(Credits),
     Search(SearchResults),
     Lyrics { uri: String, lyrics: Option<Lyrics> },
     Recent(Vec<Card>),

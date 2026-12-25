@@ -2,13 +2,13 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, Pos2, Rect, ScrollArea, Sense, Ui, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Sense, Ui, Vec2};
 use egui_phosphor::regular as icon;
 
 use super::text::{Weight::*, line};
 use super::widgets::{self, *};
 use super::phone::{self, pad};
-use super::App;
+use super::{App, View, touch};
 use crate::model::{Card, Command, Kind};
 use crate::soloist::{self, Setup};
 use crate::theme::{Theme, mix};
@@ -56,7 +56,7 @@ impl App {
             p.rect_filled(r, rounding(10.0), fade(t.text, 0.07 * h));
         }
         let art = Rect::from_min_size(r.min + Vec2::splat(CARD_PAD), Vec2::splat(r.width() - 2.0 * CARD_PAD));
-        let circle = c.kind == Kind::Artist;
+        let circle = c.kind.is_round();
         let shape = if circle { CoverShape::Circle } else { CoverShape::Rounded(7.0) };
         cover(ui, art, c.cover.as_deref(), shape, c.kind == Kind::Liked, &t);
         let live = self.is_context(&c.uri);
@@ -67,7 +67,7 @@ impl App {
 
         let playing = live && self.is_playing();
         let show = if playing { 1.0 } else { h };
-        if show > 0.0 {
+        if show > 0.0 && c.kind != Kind::User {
             let at = art.right_bottom() - Vec2::new(29.0, 29.0 - 6.0 * (1.0 - show));
             widgets::shadow(p, Rect::from_center_size(at, Vec2::splat(42.0)), 21.0, 16, (110.0 * show) as u8);
             let colors = (fade(t.accent, show), fade(t.on_accent, show));
@@ -80,40 +80,6 @@ impl App {
             self.open_uri(&c.uri);
         }
         self.card_menu(ui, &resp, c);
-    }
-
-    /// A titled row of cards, expandable to all of them.
-    fn shelf(&mut self, ui: &mut Ui, title: &str, cards: &[Card]) {
-        if cards.is_empty() {
-            return;
-        }
-        let t = self.theme;
-        let w = ui.available_width();
-        let grid = Grid::new(w - pad() * 2.0);
-        let (head, _) = ui.allocate_exact_size(Vec2::new(w, 48.0), Sense::hover());
-        let y = head.center().y + 5.0;
-        line(title, 20.0, Display, t.text).left(ui.painter(), Pos2::new(head.left() + pad(), y));
-        let mut open = self.expanded_shelves.contains(title);
-        if cards.len() > grid.columns {
-            let l = line(if open { "Show less" } else { "Show all" }, 12.5, Semi, t.sub);
-            let x = head.right() - pad() - l.width(ui.painter());
-            if link(ui, Pos2::new(x, y), l, ("all", title), t.text).clicked() {
-                open = !open;
-                if !self.expanded_shelves.remove(title) {
-                    self.expanded_shelves.insert(title.to_string());
-                }
-            }
-        }
-        let shown = if open { cards.len() } else { cards.len().min(grid.columns) };
-        let rows = shown.div_ceil(grid.columns) as f32;
-        let (area, _) = ui.allocate_exact_size(Vec2::new(w, rows * (grid.height + CARD_GAP) + 10.0), Sense::hover());
-        for (i, c) in cards[..shown].iter().enumerate() {
-            let sub = match c.kind {
-                Kind::Playlist | Kind::Liked if !c.subtitle.is_empty() => format!("By {}", c.subtitle),
-                _ => c.subtitle.clone(),
-            };
-            self.card(ui, grid.cell(area.min + Vec2::new(pad(), 0.0), i), c, &sub);
-        }
     }
 
     // ───────────── home ─────────────
@@ -140,13 +106,17 @@ impl App {
         }
         let mut hovered: Option<Card> = None;
 
-        ScrollArea::vertical().id_salt("home").auto_shrink([false, false]).drag_to_scroll(phone::touch()).show(ui, |ui| {
+        let busy = self.feed_loading.contains("home") && self.feeds.contains_key("home") && self.started.elapsed().as_secs() > 8;
+        let out = touch::scroll("home").refresh(busy).show(ui, |ui| {
             let w = ui.available_width();
             let columns = ((w - pad() * 2.0) / 250.0).floor().clamp(2.0, 4.0) as usize;
             let rows = tiles.len().min(8).div_ceil(columns);
-            let head_h = 78.0 + rows as f32 * 66.0 + 10.0;
+            const CHIPS: f32 = 44.0;
+            let head_h = 78.0 + CHIPS + rows as f32 * 66.0 + 10.0;
             let (head, _) = ui.allocate_exact_size(Vec2::new(w, head_h), Sense::hover());
             let tint = self.home_tint.unwrap_or(t.raised);
+            let above = Rect::from_min_max(Pos2::new(head.left(), head.top() - 400.0), Pos2::new(head.right(), head.top()));
+            ui.painter().rect_filled(above, 0.0, tint);
             widgets::wash(ui.painter(), Rect::from_min_size(head.min, Vec2::new(w, 330.0)), tint, t.surface);
 
             let greeting = match chrono::Timelike::hour(&chrono::Local::now()) {
@@ -160,11 +130,17 @@ impl App {
                 .max(w - pad() * 2.0)
                 .left(ui.painter(), Pos2::new(head.left() + pad(), head.top() + 43.0));
 
+            let places = [("New releases", "new"), ("Friends", "friends"), ("Your top music", "top:0")];
+            let names = places.map(|p| p.0);
+            if let Some(i) = chips(ui, Pos2::new(head.left() + pad(), head.top() + 88.0), &names, usize::MAX, &t) {
+                self.open(View::Feed(places[i].1.into()));
+            }
+
             let tw = (w - pad() * 2.0 - 10.0 * (columns - 1) as f32) / columns as f32;
             for (i, c) in tiles.iter().take(rows * columns).take(8).enumerate() {
                 let min = Pos2::new(
                     head.left() + pad() + (i % columns) as f32 * (tw + 10.0),
-                    head.top() + 78.0 + (i / columns) as f32 * 66.0,
+                    head.top() + 78.0 + CHIPS + (i / columns) as f32 * 66.0,
                 );
                 if self.tile(ui, Rect::from_min_size(min, Vec2::new(tw, 56.0)), c) {
                     hovered = Some(c.clone());
@@ -179,13 +155,26 @@ impl App {
             let (made, own): (Vec<Card>, Vec<Card>) =
                 library.playlists.iter().cloned().partition(|p| p.subtitle == "Spotify");
             let recent: Vec<Card> = self.recent.iter().skip(8).cloned().collect();
-            self.shelf(ui, "Made for you", &made);
+            match self.feeds.get("home").cloned() {
+                Some(home) => {
+                    for s in &home.shelves {
+                        self.shelf(ui, &s.title, &s.cards);
+                    }
+                }
+                None => self.shelf(ui, "Made for you", &made),
+            }
             self.shelf(ui, "Recently played", &recent);
             self.shelf(ui, "Your playlists", &own);
             self.shelf(ui, "Saved albums", &library.albums);
             self.shelf(ui, "Artists you follow", &library.artists);
             ui.add_space(20.0);
         });
+
+        self.begins_with(self.home_tint.unwrap_or(t.raised), out.offset);
+        if out.refresh {
+            self.send(Command::LoadRecent);
+            self.load_feed("home");
+        }
 
         // The backdrop drifts towards the artwork under the pointer.
         let source = hovered.or_else(|| tiles.first().cloned());
@@ -227,15 +216,17 @@ impl App {
         let p = ui.painter();
         p.rect_filled(r, rounding(7.0), fade(t.text, 0.08 + 0.08 * h));
         let art = Rect::from_min_size(r.min, Vec2::splat(r.height()));
-        let shape = if c.kind == Kind::Artist { CoverShape::Circle } else { CoverShape::Rounded(7.0) };
+        let shape = if c.kind.is_round() { CoverShape::Circle } else { CoverShape::Rounded(7.0) };
         let inset = if c.kind == Kind::Artist { 4.0 } else { 0.0 };
         cover(ui, art.shrink(inset), c.cover.as_deref(), shape, c.kind == Kind::Liked, &t);
         let live = self.is_context(&c.uri);
         let playing = live && self.is_playing();
         let room = if over || live { 52.0 } else { 12.0 };
-        line(&c.name, 14.0, Semi, if live { t.accent } else { t.text })
-            .max(r.right() - art.right() - 13.0 - room)
-            .left(p, Pos2::new(art.right() + 13.0, r.center().y));
+        let (size, gap) = if self.phone { (13.0, 10.0) } else { (14.0, 13.0) };
+        let room = if self.phone && live { 42.0 } else { room };
+        line(&c.name, size, Semi, if live { t.accent } else { t.text })
+            .max(r.right() - art.right() - gap - room)
+            .left(p, Pos2::new(art.right() + gap, r.center().y));
         let at = Pos2::new(r.right() - 28.0, r.center().y);
         if over {
             let colors = (fade(t.accent, h), fade(t.on_accent, h));
@@ -273,6 +264,7 @@ impl App {
             spinner(ui.painter(), at, 8.0, t.sub);
         }
         let empty = results.tracks.is_empty()
+            && results.people.is_empty()
             && results.artists.is_empty()
             && results.albums.is_empty()
             && results.playlists.is_empty();
@@ -281,15 +273,16 @@ impl App {
             widgets::message(ui, rect.center(), icon::MAGNIFYING_GLASS, &title, "Check the spelling or try fewer words.", &t);
             return;
         }
-        let tabs = ["All", "Songs", "Artists", "Albums", "Playlists"];
-        if let Some(i) = chips(ui, Pos2::new(rect.left() + pad(), rect.top() + 36.0), &tabs, self.search.tab, &t) {
+        let tabs = ["All", "Songs", "Artists", "Albums", "Playlists", "People"];
+        let line_of_tabs = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 16.0), Pos2::new(rect.right(), rect.top() + 56.0));
+        if let Some(i) = chip_row(ui, line_of_tabs, &tabs, self.search.tab, &t) {
             self.search.tab = i;
         }
         let area = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 64.0), rect.max);
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("results").max_rect(area));
         ui.set_clip_rect(area);
         let tab = self.search.tab;
-        ScrollArea::vertical().id_salt(("results", &results.query, tab)).auto_shrink([false, false]).drag_to_scroll(phone::touch()).show(&mut ui, |ui| {
+        touch::scroll(("results", &results.query, tab)).show(&mut ui, |ui| {
             let w = ui.available_width();
             let grid_of = |app: &mut Self, ui: &mut Ui, cards: &[Card]| {
                 let grid = Grid::new(w - pad() * 2.0);
@@ -304,6 +297,7 @@ impl App {
                 2 => grid_of(self, ui, &results.artists),
                 3 => grid_of(self, ui, &results.albums),
                 4 => grid_of(self, ui, &results.playlists),
+                5 => grid_of(self, ui, &results.people),
                 _ => {
                     match results.top.clone().filter(|_| w > 760.0) {
                         Some(top) => {
@@ -330,6 +324,7 @@ impl App {
                     self.shelf(ui, "Artists", &results.artists);
                     self.shelf(ui, "Albums", &results.albums);
                     self.shelf(ui, "Playlists", &results.playlists);
+                    self.shelf(ui, "People", &results.people);
                     ui.add_space(16.0);
                 }
             }
@@ -353,7 +348,7 @@ impl App {
         let p = ui.painter();
         p.rect_filled(r, rounding(10.0), mix(t.raised, t.hover, h));
         let art = Rect::from_min_size(r.min + Vec2::splat(20.0), Vec2::splat(104.0));
-        let shape = if c.kind == Kind::Artist { CoverShape::Circle } else { CoverShape::Rounded(7.0) };
+        let shape = if c.kind.is_round() { CoverShape::Circle } else { CoverShape::Rounded(7.0) };
         cover(ui, art, c.cover.as_deref(), shape, false, &t);
         let w = r.width() - 40.0;
         line(&c.name, 28.0, Display, t.text).max(w).left(p, Pos2::new(art.left(), art.bottom() + 34.0));
@@ -361,7 +356,7 @@ impl App {
         line(&sub, 13.0, Regular, t.sub).max(w - 60.0).left(p, Pos2::new(art.left(), art.bottom() + 63.0));
         let playing = self.is_context(&c.uri) && self.is_playing();
         let show = if playing { 1.0 } else { h };
-        if show > 0.0 {
+        if show > 0.0 && c.kind != Kind::User {
             let colors = (fade(t.accent, show), fade(t.on_accent, show));
             let at = r.right_bottom() - Vec2::splat(42.0);
             if play_button(ui, at, 48.0, playing, "top_play", colors).clicked() {
@@ -375,44 +370,61 @@ impl App {
         self.card_menu(ui, &resp, c);
     }
 
+    /// Before anything is typed: what was searched before, and everything there is to browse.
     fn search_history(&mut self, ui: &mut Ui) {
+        const SHOWN: usize = 6;
         let t = self.theme;
-        let rect = ui.max_rect();
-        if self.search.history.is_empty() {
-            let detail = "Songs, artists, albums and playlists appear as you type.";
-            widgets::message(ui, rect.center(), icon::MAGNIFYING_GLASS, "Search all of Spotify", detail, &t);
-            return;
-        }
-        let y = rect.top() + 40.0;
-        line("Recent searches", 20.0, Display, t.text).left(ui.painter(), Pos2::new(rect.left() + pad(), y));
-        let l = line("Clear", 12.5, Semi, t.sub);
-        let x = rect.right() - pad() - l.width(ui.painter());
-        let mut clear = link(ui, Pos2::new(x, y), l, "clear_history", t.text).clicked();
-        let mut remove = None;
-        for (i, q) in self.search.history.clone().iter().enumerate() {
-            let min = Pos2::new(rect.left() + pad() - 8.0, y + 30.0 + i as f32 * 46.0);
-            let r = Rect::from_min_size(min, Vec2::new(rect.width() - pad() * 2.0 + 16.0, 46.0));
-            let resp = hit(ui, r, ("history", i), q);
-            if ui.rect_contains_pointer(r) {
-                ui.painter().rect_filled(r, rounding(6.0), fade(t.text, 0.07));
+        let genres = self.feeds.get("browse").cloned();
+        let history = self.search.history.clone();
+        let (mut remove, mut clear) = (None, false);
+        touch::scroll("search start").show(ui, |ui| {
+            let w = ui.available_width();
+            if !history.is_empty() {
+                let (r, _) = ui.allocate_exact_size(Vec2::new(w, 56.0), Sense::hover());
+                let y = r.center().y + 4.0;
+                line("Recent searches", 20.0, Display, t.text).left(ui.painter(), Pos2::new(r.left() + pad(), y));
+                let l = line("Clear", 12.5, Semi, t.sub);
+                let x = r.right() - pad() - l.width(ui.painter());
+                clear = link(ui, Pos2::new(x, y), l, "clear_history", t.text).clicked();
             }
-            glyph(ui.painter(), Pos2::new(r.left() + 22.0, r.center().y), icon::CLOCK_COUNTER_CLOCKWISE, 18.0, t.sub, false);
-            line(q, 14.0, Medium, t.text).max(r.width() - 110.0).left(ui.painter(), Pos2::new(r.left() + 46.0, r.center().y));
-            let b = IconButton::new(icon::X, "Remove", t.faint).size(14.0);
-            if b.show(ui, Pos2::new(r.right() - 24.0, r.center().y), ("forget", i), &t).clicked() {
-                remove = Some(i);
-            } else if resp.clicked() {
-                self.search.text = q.clone();
-                self.submit_search(true);
+            for (i, q) in history.iter().take(SHOWN).enumerate() {
+                let (r, _) = ui.allocate_exact_size(Vec2::new(w, 46.0), Sense::hover());
+                let r = r.shrink2(Vec2::new(pad() - 8.0, 0.0));
+                let resp = hit(ui, r, ("history", i), q);
+                if resp.is_pointer_button_down_on() || (!phone::touch() && ui.rect_contains_pointer(r)) {
+                    ui.painter().rect_filled(r, rounding(6.0), fade(t.text, 0.07));
+                }
+                glyph(ui.painter(), Pos2::new(r.left() + 22.0, r.center().y), icon::CLOCK_COUNTER_CLOCKWISE, 18.0, t.sub, false);
+                line(q, 14.0, Medium, t.text).max(r.width() - 110.0).left(ui.painter(), Pos2::new(r.left() + 46.0, r.center().y));
+                let b = IconButton::new(icon::X, "Remove", t.faint).size(14.0);
+                if b.show(ui, Pos2::new(r.right() - 24.0, r.center().y), ("forget", i), &t).clicked() {
+                    remove = Some(i);
+                } else if resp.clicked() {
+                    self.search.text = q.clone();
+                    self.submit_search(true);
+                }
             }
-        }
+            match &genres {
+                Some(browse) => {
+                    self.heading(ui, "Browse all");
+                    self.genre_grid(ui, &browse.genres);
+                }
+                None if history.is_empty() => {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 260.0), Sense::hover());
+                    let detail = "Songs, artists, albums, playlists and people appear as you type.";
+                    widgets::message(ui, r.center(), icon::MAGNIFYING_GLASS, "Search all of Spotify", detail, &t);
+                }
+                None => {}
+            }
+            ui.add_space(20.0);
+        });
         if let Some(i) = remove {
             self.search.history.remove(i);
-            clear |= self.search.history.is_empty();
-            crate::store::save("searches", &self.search.history);
         }
         if clear {
             self.search.history.clear();
+        }
+        if clear || remove.is_some() {
             crate::store::save("searches", &self.search.history);
         }
     }

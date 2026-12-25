@@ -18,6 +18,8 @@ const STALE: Duration = Duration::from_millis(1500);
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Variant {
     Pixels(u32),
+    /// Uncropped, with this width
+    Whole(u32),
     Blur,
 }
 
@@ -97,6 +99,12 @@ pub fn get(ctx: &egui::Context, url: &str, points: f32) -> Option<Art> {
     // Rounded so that fractional layout differences do not cause separate decodes.
     let px = ((points * ctx.pixels_per_point()).ceil() as u32).next_multiple_of(4).clamp(16, 1280);
     request((url.to_string(), Variant::Pixels(px)))
+}
+
+/// The picture with the shape it has, instead of a square cut out of it.
+pub fn whole(ctx: &egui::Context, url: &str, points: f32) -> Option<Art> {
+    let px = ((points * ctx.pixels_per_point()).ceil() as u32).next_multiple_of(4).clamp(16, 1600);
+    request((url.to_string(), Variant::Whole(px)))
 }
 
 /// A soft, blurred version for use as a backdrop.
@@ -211,7 +219,7 @@ async fn fetch(http: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
 
 async fn load(http: &reqwest::Client, key: &Key) -> anyhow::Result<(ColorImage, (Color32, Color32))> {
     let px = match key.1 {
-        Variant::Pixels(px) => px,
+        Variant::Pixels(px) | Variant::Whole(px) => px,
         Variant::Blur => 64,
     };
     let sized = sized_url(&key.0, px);
@@ -227,9 +235,15 @@ async fn load(http: &reqwest::Client, key: &Key) -> anyhow::Result<(ColorImage, 
         let (x, y) = ((img.width() - side) / 2, (img.height() - side) / 2);
         let square = image::imageops::crop_imm(&img, x, y, side, side).to_image();
         let color = palette(&square);
+        if let Variant::Whole(px) = variant {
+            let (w, h) = img.dimensions();
+            let img = if px < w { image::imageops::resize(&img, px, (h * px / w).max(1), FilterType::Triangle) } else { img };
+            let size = [img.width() as usize, img.height() as usize];
+            return Ok((ColorImage::from_rgb(size, img.as_raw()), color));
+        }
         let out = match variant {
             Variant::Pixels(px) if px < side => image::imageops::resize(&square, px, px, FilterType::Lanczos3),
-            Variant::Pixels(_) => square,
+            Variant::Pixels(_) | Variant::Whole(_) => square,
             Variant::Blur => {
                 let small = image::imageops::resize(&square, 32, 32, FilterType::Triangle);
                 let soft = image::imageops::blur(&small, 4.0);

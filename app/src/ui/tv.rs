@@ -293,6 +293,7 @@ impl App {
             View::Search => self.tv_search(ui, body),
             View::Library => self.tv_library(ui, body),
             View::Page(uri) => self.tv_page(ui, body, &uri),
+            View::Feed(key) => self.tv_feed(ui, body, &key),
             View::Settings => self.tv_settings(ui, body),
         }
     }
@@ -506,14 +507,30 @@ impl App {
             let of = library.playlists.iter().filter(move |p| (p.subtitle == "Spotify") == spotify);
             of.map(Item::Card).collect::<Vec<_>>()
         };
-        let shelves = [
-            ("Jump back in", recent.iter().map(Item::Card).collect()),
-            ("Made for you", playlists(true)),
+        let home = self.feeds.get("home").cloned();
+        let mut shelves = vec![("Jump back in", recent.iter().map(Item::Card).collect())];
+        match &home {
+            Some(home) => shelves.extend(home.shelves.iter().map(|s| (s.title.as_str(), s.cards.iter().map(Item::Card).collect()))),
+            None => shelves.push(("Made for you", playlists(true))),
+        }
+        shelves.extend([
             ("Your playlists", playlists(false)),
             ("Albums", library.albums.iter().map(Item::Card).collect()),
             ("Artists", library.artists.iter().map(Item::Card).collect()),
-        ];
+        ]);
         self.tv_shelves(ui, body, "home", 0, &shelves);
+    }
+
+    fn tv_feed(&mut self, ui: &Ui, body: Rect, key: &str) {
+        let Some(feed) = self.feeds.get(key).cloned() else {
+            match self.feed_errors.get(key) {
+                Some(e) => widgets::message(ui, body.center(), icon::WARNING_CIRCLE, "This page could not be loaded", e, &self.theme),
+                None => spinner(ui.painter(), body.center(), 18.0, self.theme.sub),
+            }
+            return;
+        };
+        let shelves: Vec<_> = feed.shelves.iter().map(|s| (s.title.as_str(), s.cards.iter().map(Item::Card).collect())).collect();
+        self.tv_shelves(ui, body, key, 0, &shelves);
     }
 
     fn tv_search(&mut self, ui: &mut Ui, body: Rect) {

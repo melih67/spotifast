@@ -8,6 +8,7 @@ mod analysis;
 mod api;
 mod auth;
 mod engine;
+mod feed;
 mod images;
 mod model;
 #[cfg_attr(target_os = "linux", path = "linux/mod.rs")]

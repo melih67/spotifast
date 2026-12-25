@@ -3,14 +3,14 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, Pos2, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2,
+    self, Align, Color32, CursorIcon, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
     epaint::RectShape,
 };
 use egui_phosphor::regular as icon;
 
 use super::text::{self, Weight::*, line};
 use super::widgets::{self, *};
-use super::{phone, App, Panel};
+use super::{App, Panel, touch};
 use crate::images;
 use crate::model::{Command, Track, Visual};
 use crate::theme::mix;
@@ -46,7 +46,8 @@ impl App {
         // Lines light up slightly early, which reads as being on time.
         let now = self.position_ms() + 180;
         let active = if lyrics.synced { lyrics.lines.iter().rposition(|l| l.0 <= now) } else { None };
-        if ui.rect_contains_pointer(rect) && ui.input(|i| i.raw_scroll_delta.y != 0.0) {
+        let touched = touch::is_down(ui.ctx()) || ui.input(|i| i.raw_scroll_delta.y != 0.0);
+        if ui.rect_contains_pointer(rect) && touched {
             self.lyrics_touched = Some(Instant::now());
         }
         let follow = self.lyrics_touched.is_none_or(|at| at.elapsed() > FOLLOW_PAUSE);
@@ -60,7 +61,7 @@ impl App {
 
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let mut seek = None;
-        ScrollArea::vertical().id_salt(("lyrics", &track.uri, size as i32)).auto_shrink([false, false]).drag_to_scroll(phone::touch()).show(ui, |ui| {
+        touch::scroll(("lyrics", &track.uri, size as i32)).in_sheet().show(ui, |ui| {
             ui.add_space(if lyrics.synced { rect.height() * 0.3 } else { 12.0 });
             for (i, (at, words)) in lyrics.lines.iter().enumerate() {
                 let on = active == Some(i);
@@ -109,15 +110,23 @@ impl App {
 
     pub(super) fn now_playing(&mut self, ui: &mut Ui, open: f32) {
         let screen = ui.max_rect();
-        let rect = screen.translate(Vec2::new(0.0, (1.0 - open) * (1.0 - open) * screen.height()));
+        // A sheet under a finger follows it exactly, and has its own easing otherwise.
+        let away = if self.phone { 1.0 - open } else { (1.0 - open) * (1.0 - open) };
+        let rect = screen.translate(Vec2::new(0.0, away * screen.height()));
         let mut ui = ui.new_child(UiBuilder::new().id_salt("now_playing").max_rect(rect));
         let ui = &mut ui;
-        ui.interact(rect, ui.id().with("bg"), Sense::CLICK | Sense::DRAG);
+        ui.interact(rect, ui.id().with("bg"), if self.phone { Sense::CLICK } else { Sense::CLICK | Sense::DRAG });
 
         let normal = self.theme;
         self.theme = normal.on_artwork();
         if self.phone {
             self.now_playing_phone(ui, rect);
+            if let Some(d) = touch::drag_if(ui, ui.id().with("sheet"), rect, touch::Axis::Y, |total| total > 0.0) {
+                let up = touch::Drag { moved: -d.moved, total: -d.total, speed: -d.speed, up: d.up };
+                if let Some(open) = self.sheet.follow(up, screen.height()) {
+                    self.fullscreen = open;
+                }
+            }
         } else {
             self.now_playing_contents(ui, rect);
         }

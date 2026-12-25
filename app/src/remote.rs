@@ -4,7 +4,7 @@
 //! commands as `SoloistLink`, so the rest of the app does not care which one is behind it.
 
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use futures_util::StreamExt;
@@ -12,6 +12,7 @@ use librespot_core::dealer::protocol::Message as DealerMessage;
 use librespot_protocol::connect::{
     Capabilities, Cluster, ClusterUpdate, Device, DeviceInfo, MemberType, PutStateReason, PutStateRequest,
 };
+use librespot_protocol::devices::DeviceType;
 use protobuf::{Message, MessageField};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -19,7 +20,7 @@ use tokio::sync::mpsc;
 
 use crate::api::Api;
 use crate::engine::Session;
-use crate::model::{AudioDevice, Link, Player, QueueEntry, Repeat, Status, Track};
+use crate::model::{AudioDevice, DeviceKind, Link, Player, QueueEntry, Repeat, Status, Track};
 use crate::soloist::LinkEvent;
 
 /// Queue entries to show; Spotify sends about this many
@@ -67,10 +68,11 @@ async fn run(
     events: mpsc::UnboundedSender<LinkEvent>,
 ) {
     let mut wait = 1;
+    let mut view = View::default();
     loop {
         // Until the user has signed in this fails quickly; the UI shows the sign-in page meanwhile.
         if let Ok(api) = session.get().await {
-            match follow(&api, &mut commands, &events).await {
+            match follow(&api, &mut view, &mut commands, &events).await {
                 Ok(()) => return,
                 Err(e) => log::warn!("remote control: {e:#}"),
             }
@@ -85,6 +87,10 @@ async fn run(
                 c = commands.recv() => match c {
                     // Signing in or pressing play must not wait for the next attempt.
                     Some((name, _)) if name == "reconnect" => break,
+                    Some((name, args)) if name == "play_on" => {
+                        view.errand = Some(view.errand(&args));
+                        break;
+                    }
                     Some(_) => {}
                     None => return,
                 }
@@ -97,6 +103,7 @@ async fn run(
 /// Mirror playback until the connection breaks (an error) or the app closes.
 async fn follow(
     api: &Api,
+    view: &mut View,
     commands: &mut mpsc::UnboundedReceiver<(String, Value)>,
     events: &mpsc::UnboundedSender<LinkEvent>,
 ) -> Result<()> {
@@ -115,7 +122,6 @@ async fn follow(
     session.dealer().start().await.map_err(fail)?;
     let _ = events.send(LinkEvent::Up);
 
-    let mut view = View::default();
     let mut check = tokio::time::interval(Duration::from_secs(5));
     let mut checked = chrono::Utc::now();
     loop {
@@ -125,6 +131,7 @@ async fn follow(
                 session.set_connection_id(&id);
                 let bytes = session.spclient().put_connect_state_request(&hello(session.device_id())).await.map_err(fail)?;
                 view.show(api, Cluster::parse_from_bytes(&bytes)?, events).await;
+                view.run_errand(api, events).await;
             }
             update = updates.next() => {
                 let mut update = update.ok_or_else(|| anyhow!("connection closed"))?.map_err(fail)?;
@@ -133,7 +140,10 @@ async fn follow(
                     update = next.map_err(fail)?;
                 }
                 view.show(api, update.cluster.unwrap_or_default(), events).await;
+                view.run_errand(api, events).await;
             }
+            // Not everything that is waited for announces itself.
+            _ = tokio::time::sleep(Duration::from_secs(1)), if view.errand.is_some() => view.run_errand(api, events).await,
             _ = check.tick() => {
                 // Phones freeze apps in the background; whatever happened meanwhile was missed.
                 let now = chrono::Utc::now();
@@ -147,6 +157,11 @@ async fn follow(
                     let _ = session.spclient().delete_connect_state_request().await;
                     return Ok(());
                 };
+                if name == "play_on" {
+                    view.errand = Some(view.errand(&args));
+                    view.run_errand(api, events).await;
+                    continue;
+                }
                 if let Err(e) = view.command(api, &name, &args).await {
                     log::warn!("{name}: {e:#}");
                     let _ = events.send(LinkEvent::Notice(e.to_string()));
@@ -185,6 +200,29 @@ struct View {
     tracks: HashMap<String, Track>,
     /// Device the user picked while nothing was playing anywhere
     chosen: Option<String>,
+    errand: Option<Errand>,
+}
+
+/// Something to play on a device that may not be there yet, like the Spotify app that is just being opened.
+struct Errand {
+    /// None for a phone, whichever appears
+    device: Option<String>,
+    /// Phones that were there before Spotify was opened; one that appears is more likely the right one.
+    known: Vec<String>,
+    /// Context, song and shuffle, or null to go on with what is playing
+    play: Value,
+    since: Instant,
+    last: Option<(Step, Instant)>,
+    failed: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Wait,
+    Transfer(String),
+    Play(String),
+    Resume(String),
+    Done(String),
 }
 
 impl View {
@@ -194,10 +232,108 @@ impl View {
             .device
             .iter()
             .filter(|(_, d)| d.can_play && !d.capabilities.hidden && d.capabilities.is_controllable)
-            .map(|(id, d)| AudioDevice { id: id.clone(), name: d.name.clone() })
+            .map(|(id, d)| AudioDevice {
+                id: id.clone(),
+                name: d.name.clone(),
+                kind: match d.device_type.enum_value_or_default() {
+                    DeviceType::COMPUTER | DeviceType::CHROMEBOOK => DeviceKind::Computer,
+                    DeviceType::SMARTPHONE | DeviceType::TABLET | DeviceType::SMARTWATCH => DeviceKind::Phone,
+                    DeviceType::TV | DeviceType::STB | DeviceType::GAME_CONSOLE | DeviceType::CAST_VIDEO => DeviceKind::Tv,
+                    _ => DeviceKind::Speaker,
+                },
+                active: *id == self.cluster.active_device_id,
+            })
             .collect();
         all.sort_by(|a, b| a.name.cmp(&b.name));
         all
+    }
+
+    fn errand(&self, args: &Value) -> Errand {
+        let phones = self.devices().into_iter().filter(|d| d.kind == DeviceKind::Phone);
+        Errand {
+            device: args["device"].as_str().map(str::to_string),
+            known: phones.map(|d| d.id).collect(),
+            play: args["play"].clone(),
+            since: Instant::now(),
+            last: None,
+            failed: 0,
+        }
+    }
+
+    /// What brings the errand further, given what the devices are doing.
+    fn next_step(&self, errand: &Errand) -> Step {
+        const SETTLE: Duration = Duration::from_secs(4);
+        let devices = self.devices();
+        let device = match &errand.device {
+            Some(id) => devices.iter().find(|d| &d.id == id),
+            None => {
+                let phones = || devices.iter().filter(|d| d.kind == DeviceKind::Phone);
+                let old = || phones().find(|d| d.active).or_else(|| phones().next());
+                phones().find(|d| !errand.known.contains(&d.id)).or_else(|| old().filter(|_| errand.since.elapsed() > SETTLE))
+            }
+        };
+        let Some(id) = device.map(|d| d.id.clone()) else { return Step::Wait };
+        let active = &self.cluster.active_device_id;
+        match (errand.play.is_null(), active.is_empty()) {
+            _ if !active.is_empty() && *active != id => Step::Transfer(id),
+            (false, _) => Step::Play(id),
+            (true, true) => Step::Resume(id),
+            (true, false) => Step::Done(id),
+        }
+    }
+
+    async fn run_errand(&mut self, api: &Api, events: &mpsc::UnboundedSender<LinkEvent>) {
+        const PATIENCE: Duration = Duration::from_secs(120);
+        /// Before asking for the same thing again
+        const AGAIN: Duration = Duration::from_secs(4);
+        let Some(mut errand) = self.errand.take() else { return };
+        if errand.since.elapsed() > PATIENCE || errand.failed > 5 {
+            let text = "Spotify did not take over. Press play in the Spotify app once, then come back";
+            let _ = events.send(LinkEvent::Notice(text.into()));
+            return;
+        }
+        let step = self.next_step(&errand);
+        if step == Step::Wait || errand.last.as_ref().is_some_and(|(s, at)| *s == step && at.elapsed() < AGAIN) {
+            self.errand = Some(errand);
+            return;
+        }
+        let result = match &step {
+            Step::Transfer(to) => api.transfer(&self.cluster.active_device_id, to).await,
+            Step::Play(on) => {
+                let p = &errand.play;
+                api.play(on, p["context"].as_str().unwrap_or_default(), p["track"].as_str(), p["shuffle"].as_bool()).await
+            }
+            Step::Resume(on) => self.resume(api, on).await,
+            Step::Wait | Step::Done(_) => Ok(()),
+        };
+        match (&step, result) {
+            (_, Err(e)) => {
+                log::warn!("{step:?}: {e:#}");
+                errand.failed += 1;
+            }
+            // Once it is there the song, if there is one to start, comes next.
+            (Step::Transfer(_), Ok(())) => {}
+            (Step::Play(id) | Step::Resume(id) | Step::Done(id), Ok(())) => {
+                self.chosen = Some(id.clone());
+                let name = self.cluster.device.get(id).map(|d| d.name.clone()).unwrap_or_default();
+                let _ = events.send(LinkEvent::Arrived(name));
+                return;
+            }
+            (Step::Wait, Ok(())) => {}
+        }
+        errand.last = Some((step, Instant::now()));
+        self.errand = Some(errand);
+    }
+
+    /// Start the last song where it was left, on a device while none is active.
+    async fn resume(&self, api: &Api, device: &str) -> Result<()> {
+        let s = &self.cluster.player_state;
+        let position = s.position_as_of_timestamp.max(0) as u64;
+        match (s.track.uri.as_str(), s.context_uri.as_str()) {
+            ("", _) => Err(anyhow!("Pick a song to start")),
+            (track, "") => api.play_from(device, track, None, None, position).await,
+            (track, context) => api.play_from(device, context, Some(track), None, position).await,
+        }
     }
 
     fn target(&self) -> Option<String> {
@@ -287,14 +423,7 @@ impl View {
         };
         let device = self.target().ok_or_else(|| anyhow!("Open Spotify on a device first"))?;
         if name == "play" && args["uri"].is_null() && self.cluster.active_device_id.is_empty() {
-            // Nothing is active that could resume: start the last song where it was left.
-            let s = &self.cluster.player_state;
-            let position = s.position_as_of_timestamp.max(0) as u64;
-            return match (s.track.uri.as_str(), s.context_uri.as_str()) {
-                ("", _) => Err(anyhow!("Pick a song to start")),
-                (track, "") => api.play_from(&device, track, None, None, position).await,
-                (track, context) => api.play_from(&device, context, Some(track), None, position).await,
-            };
+            return self.resume(api, &device).await;
         }
         match name {
             "set_volume" => api.set_device_volume(&device, args["volume"].as_u64().unwrap_or(0) as u32).await,
@@ -396,7 +525,7 @@ mod tests {
         cluster.device.insert("tv".into(), device("TV", true));
         cluster.device.insert("watch".into(), device("A watch", false));
         let b = Track { uri: "spotify:track:b".into(), title: "B".into(), ..Default::default() };
-        View { cluster, tracks: HashMap::from([(b.uri.clone(), b)]), chosen: None }
+        View { cluster, tracks: HashMap::from([(b.uri.clone(), b)]), ..Default::default() }
     }
 
     #[test]
@@ -420,6 +549,32 @@ mod tests {
         assert_eq!(v.cluster.player_state.track, state.track);
         let s = v.state();
         assert_eq!((s.player.status, s.player.is_active, s.player.position_ms), (Status::Paused, false, 5000));
+    }
+
+    #[test]
+    fn hands_the_song_to_the_phone_once_it_appears() {
+        let mut v = view("pc");
+        let song = json!({"device": null, "play": {"context": "spotify:album:x"}});
+        let errand = v.errand(&song);
+        assert_eq!(v.next_step(&errand), Step::Wait);
+        let mut phone = device("iPhone", true);
+        phone.device_type = DeviceType::SMARTPHONE.into();
+        v.cluster.device.insert("phone".into(), phone);
+        assert_eq!(v.next_step(&errand), Step::Transfer("phone".into()));
+        v.cluster.active_device_id = "phone".into();
+        assert_eq!(v.next_step(&errand), Step::Play("phone".into()));
+        // One that was listed before may be asleep: wait whether another appears.
+        let mut late = v.errand(&song);
+        assert_eq!(v.next_step(&late), Step::Wait);
+        late.since -= Duration::from_secs(5);
+        assert_eq!(v.next_step(&late), Step::Play("phone".into()));
+        // Without a song the music only moves.
+        let moved = v.errand(&json!({"device": "tv"}));
+        assert_eq!(v.next_step(&moved), Step::Transfer("tv".into()));
+        v.cluster.active_device_id = "tv".into();
+        assert_eq!(v.next_step(&moved), Step::Done("tv".into()));
+        v.cluster.active_device_id.clear();
+        assert_eq!(v.next_step(&moved), Step::Resume("tv".into()));
     }
 
     #[test]

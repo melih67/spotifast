@@ -32,6 +32,8 @@ pub enum LinkEvent {
     Remote(Box<crate::remote::State>),
     /// Something the user should know about their last command
     Notice(String),
+    /// The music went to the device with this name
+    Arrived(String),
 }
 
 enum Control {
@@ -378,6 +380,7 @@ fn parse_track(item: &Value) -> Option<Track> {
         duration_ms: d["playback"]["duration_ms"].as_u64().unwrap_or(0),
         explicit: d["playback"]["content_ratings"].as_array().is_some_and(|r| r.iter().any(|x| x == "explicit")),
         added_at: 0,
+        ..Default::default()
     })
 }
 

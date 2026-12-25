@@ -1,6 +1,6 @@
 //! The settings page.
 
-use eframe::egui::{self, Color32, CornerRadius, Id, Pos2, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, Vec2};
+use eframe::egui::{self, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use egui_phosphor::regular as icon;
 
 use super::{App, phone};
@@ -80,7 +80,7 @@ impl App {
         let t = self.theme;
         let before = self.settings.clone();
         ui.spacing_mut().item_spacing = Vec2::ZERO;
-        ScrollArea::vertical().id_salt("settings").auto_shrink([false, false]).drag_to_scroll(phone::touch()).show(ui, |ui| {
+        super::touch::scroll("settings").show(ui, |ui| {
             let full = ui.max_rect();
             let width = (full.width() - phone::pad() * 2.0).min(800.0);
             let g = Group { left: full.center().x - width * 0.5, width, theme: t };

@@ -299,6 +299,20 @@ pub fn total_time(ms: u64) -> String {
 }
 
 pub fn count(n: usize, one: &str) -> String {
+    format!("{} {one}{}", thousands(n as u64), if n == 1 { "" } else { "s" })
+}
+
+/// How long ago, in as few letters as possible.
+pub fn ago(seconds: i64) -> String {
+    match seconds {
+        ..60 => "now".into(),
+        s @ 60..3600 => format!("{} min", s / 60),
+        s @ 3600..86_400 => format!("{} h", s / 3600),
+        s => format!("{} d", s / 86_400),
+    }
+}
+
+pub fn thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -307,7 +321,7 @@ pub fn count(n: usize, one: &str) -> String {
         }
         out.push(c);
     }
-    format!("{out} {one}{}", if n == 1 { "" } else { "s" })
+    out
 }
 
 /// "3 days ago" for recent dates, the date itself for older ones.
@@ -346,6 +360,7 @@ mod tests {
         assert_eq!(total_time(8_100_000), "2 hr 15 min");
         assert_eq!(count(1, "song"), "1 song");
         assert_eq!(count(12_876, "song"), "12,876 songs");
+        assert_eq!([ago(40), ago(300), ago(7300), ago(200_000)], ["now", "5 min", "2 h", "2 d"]);
     }
 
     #[test]
