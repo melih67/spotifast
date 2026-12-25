@@ -28,6 +28,10 @@ const BATCH: usize = 300;
 const MAX_RELEASES: usize = 150;
 const SEARCH_HASH: &str = "fcad5a3e0d5af727fb76966f06971c19cfa2275e6ff7671196753e008611873c";
 
+// Spotify accepts our sign-in only from a client that presents itself as a desktop. This fails the
+// build for phones if the patched librespot-core is ever lost.
+const _: () = assert!(matches!(librespot_core::config::OS.as_bytes(), b"linux" | b"macos" | b"windows"));
+
 pub struct Api {
     pub session: Session,
     http: reqwest::Client,

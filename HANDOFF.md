@@ -87,7 +87,8 @@ an inactive device are refused with 403 except `play`, so resuming starts the la
 to stay alive in the background.
 
 **Patched crates** in `patches/`: `egui-winit` passes on Android's back button and TV media keys,
-`sysinfo` compiles for iOS. Drop them when upstream does the same.
+`sysinfo` compiles for iOS, `librespot-core` presents phones and TVs as a desktop (see `OS` in its
+`config.rs`; without it their sign-in is refused). Drop them when upstream does the same.
 
 **Android** enters through `spotifast_on_create`, named in the manifest. It makes the process end with
 the activity, because winit cannot start a second event loop in one process.

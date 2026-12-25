@@ -57,9 +57,11 @@ library.
 
 - **Android:** open the APK on the device and allow the installation. On a TV, send the file over with
   an app such as *Send files to TV* and open it there.
-- **iPhone:** Apple only runs signed apps. [AltStore](https://altstore.io) and
-  [Sideloadly](https://sideloadly.io) sign the file with your own Apple account and install it. With a
-  free account this has to be repeated every 7 days.
+- **iPhone:** Apple only runs signed apps. [iloader](https://github.com/nab138/iloader) (Windows, macOS
+  and Linux), [AltStore](https://altstore.io) and [Sideloadly](https://sideloadly.io) (Windows and
+  macOS) sign the file with your own Apple account and install it. Then trust your account under
+  **Settings → General → VPN & Device Management** and turn on **Privacy & Security → Developer Mode**.
+  With a free account this has to be repeated every 7 days.
 
 Sign in by scanning the code or opening the link, then pick a song. **The sound comes from another
 device**: Spotifast on a computer, or any Spotify app or speaker of your account. Open one of them
