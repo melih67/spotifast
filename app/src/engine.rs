@@ -321,6 +321,7 @@ impl Engine {
                 | Command::LoadRecent
                 | Command::LoadDevices
                 | Command::Search(_)
+                | Command::CheckUpdate { .. }
         );
         if remote::look_only() && !harmless {
             events.toast("Only looking (SPOTIFAST_REMOTE=look)");
@@ -522,6 +523,25 @@ impl Engine {
                     _ => serde_json::Value::Null,
                 };
                 self.link.command("play_on", json!({"device": device, "play": play}));
+            }
+            Command::CheckUpdate { asked } => {
+                tokio::spawn(async move {
+                    match crate::update::latest().await {
+                        Ok(release) => {
+                            store::save("release", &release);
+                            if asked && !release.is_newer() {
+                                events.toast("You have the newest version");
+                            }
+                            events.emit(Event::Update(release));
+                        }
+                        Err(e) => {
+                            log::warn!("looking for a new version: {e:#}");
+                            if asked {
+                                events.error("Could not look for a new version. Check your connection");
+                            }
+                        }
+                    }
+                });
             }
             Command::Transfer(to) => self.link.command("transfer", json!({"to": to})),
             // These arrive by themselves from a remote connection.

@@ -50,6 +50,8 @@ pub struct Settings {
     pub compact_rows: bool,
     /// What the Now Playing view shows
     pub visual: Visual,
+    /// The player inside the app has been signed in to; start it with the app
+    pub web_player: bool,
     /// Last window size in points
     pub window: Option<[f32; 2]>,
 }
@@ -71,6 +73,7 @@ impl Default for Settings {
             compact_sidebar: false,
             compact_rows: false,
             visual: Visual::default(),
+            web_player: false,
             window: None,
         }
     }
@@ -342,6 +345,8 @@ pub struct AudioDevice {
     pub kind: DeviceKind,
     /// Whether the music comes out of it
     pub active: bool,
+    /// Whether it is the player inside this app
+    pub own: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -465,11 +470,14 @@ pub enum Command {
     LoadLyrics(String),
     LoadRecent,
     LoadDevices,
-    /// Continue playback on another device (remote control only).
-    /// Play this, or go on with the current song, on a device. None is this phone once Spotify is open.
+    /// Play this, or go on with the current song, on a device. None is this phone once Spotify is open,
+    /// `remote::HERE` the player inside the app.
     PlayOn { device: Option<String>, play: Option<Box<Command>> },
+    /// Continue playback on another device (remote control only).
     Transfer(String),
     Search(String),
+    /// Look for a new version; `asked` says whether the user wants to hear that there is none.
+    CheckUpdate { asked: bool },
     Login,
     /// Restart Soloist with new audio settings, resuming where playback was.
     RestartEngine(Box<Settings>),
@@ -494,6 +502,7 @@ pub enum Event {
     EngineError(String),
     /// A code to sign in with, shown until the library arrives
     Pairing(Option<crate::auth::Pairing>),
+    Update(crate::update::Release),
     Raise,
     /// A URI, link or view name handed over by a second launch
     Open(String),

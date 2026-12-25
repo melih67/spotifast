@@ -13,7 +13,24 @@ use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
 use objc2_ui_kit::{UIScreen, UIView};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+#[path = "web.rs"]
+pub mod web;
+
 static VIEW: AtomicPtr<UIView> = AtomicPtr::new(std::ptr::null_mut());
+static UI: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+/// The app's own view, once there is one.
+fn view() -> Option<&'static UIView> {
+    // SAFETY: null, or the view retained in `window_created` for the life of the app.
+    unsafe { VIEW.load(Ordering::Acquire).as_ref() }
+}
+
+/// Something changed outside of the UI that it should look at.
+fn wake() {
+    if let Some(ctx) = UI.get() {
+        ctx.request_repaint();
+    }
+}
 
 /// Writes to the system's log, which a computer can read over the cable.
 struct SystemLog;
@@ -95,6 +112,7 @@ fn display_link() -> Option<Retained<CADisplayLink>> {
 }
 
 pub fn window_created(cc: &eframe::CreationContext<'_>) {
+    let _ = UI.set(cc.egui_ctx.clone());
     if let Ok(RawWindowHandle::UiKit(h)) = cc.window_handle().map(|h| h.as_raw()) {
         // SAFETY: a live view; it is kept for the life of the app.
         if let Some(view) = unsafe { Retained::retain(h.ui_view.as_ptr().cast::<UIView>()) } {
@@ -105,8 +123,7 @@ pub fn window_created(cc: &eframe::CreationContext<'_>) {
 
 /// Space covered by the notch and the home indicator: left, top, right, bottom.
 pub fn insets(ctx: &egui::Context) -> [f32; 4] {
-    // SAFETY: null, or the view retained above. The UI runs on the main thread, where views belong.
-    let Some(view) = (unsafe { VIEW.load(Ordering::Acquire).as_ref() }) else { return [0.0; 4] };
+    let Some(view) = view() else { return [0.0; 4] };
     let free = view.safeAreaInsets();
     [free.left, free.top, free.right, free.bottom].map(|v| v as f32 / ctx.zoom_factor())
 }
@@ -174,12 +191,28 @@ pub fn keep_running() {
     });
 }
 
+/// Hand an address to the app it belongs to. False if there is none.
+pub fn open_app(address: &str) -> bool {
+    // SAFETY: documented UIKit, called from the UI and so on the main thread.
+    unsafe {
+        let url: Option<Retained<NSObject>> = msg_send_id![class!(NSURL), URLWithString: &*NSString::from_str(address)];
+        let Some(url) = url else { return false };
+        let app: Retained<NSObject> = msg_send_id![class!(UIApplication), sharedApplication];
+        let known: bool = msg_send![&app, canOpenURL: &*url];
+        if known {
+            let options: Retained<NSObject> = msg_send_id![class!(NSDictionary), dictionary];
+            let done: *const block2::Block<dyn Fn(objc2::runtime::Bool)> = std::ptr::null();
+            let _: () = msg_send![&app, openURL: &*url, options: &*options, completionHandler: done];
+        }
+        known
+    }
+}
+
 /// The system's menu for sending a link to someone. False if it cannot be shown.
 pub fn share(url: &str) -> bool {
-    // SAFETY: null, or the view retained when the window was made. Everything below is UIKit on the main
-    // thread, with the argument types its headers give.
+    let Some(view) = view() else { return false };
+    // SAFETY: UIKit on the main thread, with the argument types its headers give.
     unsafe {
-        let Some(view) = VIEW.load(Ordering::Acquire).as_ref() else { return false };
         let link: Option<Retained<NSObject>> = msg_send_id![class!(NSURL), URLWithString: &*NSString::from_str(url)];
         let Some(link) = link else { return false };
         let items: Retained<NSObject> = msg_send_id![class!(NSArray), arrayWithObject: &*link];

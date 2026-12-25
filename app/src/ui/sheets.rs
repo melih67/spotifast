@@ -41,6 +41,8 @@ pub(super) enum Dialog {
     /// An artist's biography
     About(String),
     Sleep,
+    /// How an iPhone gets updates without a computer
+    Updates,
 }
 
 /// How far a dialog has come up, and whether it should stay.
@@ -151,6 +153,7 @@ impl App {
             }
             Dialog::About(uri) => raise(ctx, &mut raised, limit.min(700.0), &t, phone, |ui| act = self.about_card(ui, uri)),
             Dialog::Sleep => raise(ctx, &mut raised, 76.0 + 48.0 * 6.0, &t, phone, |ui| act = self.sleep_card(ui)),
+            Dialog::Updates => raise(ctx, &mut raised, 350.0, &t, phone, |ui| act = self.updates_card(ui)),
         };
         if act.is_some() {
             raised.open = false;
@@ -192,7 +195,11 @@ impl App {
             }
             MenuTarget::Devices => {
                 line("Where should it play?", 20.0, Display, t.text).left(&p, Pos2::new(r.left() + 20.0, r.top() + 20.0));
-                line("Spotifast is the remote. The sound comes from one of these.", 12.5, Regular, t.sub)
+                let about = match crate::webplayer::available() {
+                    true => "On this phone, or on another device that you steer from here.",
+                    false => "Spotifast is the remote. The sound comes from one of these.",
+                };
+                line(about, 12.5, Regular, t.sub)
                     .max(r.width() - 40.0)
                     .left(&p, Pos2::new(r.left() + 20.0, r.top() + 44.0));
             }
@@ -454,6 +461,26 @@ impl App {
         None
     }
 
+    fn updates_card(&mut self, ui: &mut Ui) -> Option<Act> {
+        const STEPS: &str = "iOS lets no app replace itself. SideStore, a free app store for apps like this one, can: \
+            it signs each version with your own Apple account, right on the iPhone.\n\n\
+            1.  Connect the iPhone to a computer once and install SideStore with iloader.\n\
+            2.  Get LocalDevVPN from the App Store and switch it on when SideStore asks.\n\
+            3.  Come back and tap Update again.\n\n\
+            SideStore also renews the app, so it does not stop after 7 days.";
+        let t = self.theme;
+        let (body, closed) = self.card_head(ui, "Updates on an iPhone", "Set up once, then no computer is needed");
+        if closed {
+            return Some(Box::new(|_| {}));
+        }
+        let galley = ui.painter().layout(STEPS.into(), text::font(14.5, Regular), mix(t.sub, t.text, 0.6), body.width() - 40.0);
+        ui.painter().galley(body.min + Vec2::new(20.0, 4.0), galley, t.text);
+        let guide = widgets::button(ui, Pos2::new(body.right() - 20.0, body.bottom() - 24.0), "Show the guide", true, &t);
+        guide.clicked().then(|| -> Act {
+            Box::new(|a| a.open_link = Some("https://github.com/melih67/spotifast#updating-on-an-iphone".into()))
+        })
+    }
+
     // ───────────── what menus offer ─────────────
 
     pub(super) fn menu_items(&self, ctx: &egui::Context, target: &MenuTarget) -> Vec<Option<Item>> {
@@ -471,14 +498,25 @@ impl App {
         };
         match target {
             MenuTarget::Devices => {
-                if !crate::os::is_tv() && !self.devices.iter().any(|d| d.active && d.kind == DeviceKind::Phone) {
+                let inside = crate::webplayer::available();
+                if inside {
+                    let mut item = Item::new(icon::DEVICE_MOBILE_SPEAKER, "This phone", |a| {
+                        let play = a.wanted.take();
+                        a.play_here(play);
+                    });
+                    if let Some(i) = &mut item {
+                        i.on = self.devices.iter().any(|d| d.own && d.active);
+                        i.note = if i.on { "Playing here".into() } else { String::new() };
+                    }
+                    items.push(item);
+                } else if !crate::os::is_tv() && !self.devices.iter().any(|d| d.active && d.kind == DeviceKind::Phone) {
                     let mut item = Item::new(icon::DEVICE_MOBILE_SPEAKER, "This phone", |a| a.play_on(None));
                     if let Some(i) = &mut item {
                         i.note = "Opens Spotify for a moment, which makes the sound".into();
                     }
                     items.push(item);
                 }
-                for d in &self.devices {
+                for d in self.devices.iter().filter(|d| !(inside && d.own)) {
                     let id = d.id.clone();
                     let ic = match d.kind {
                         DeviceKind::Phone => icon::DEVICE_MOBILE_SPEAKER,

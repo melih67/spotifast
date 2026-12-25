@@ -153,6 +153,18 @@ jobs:
           xcrun simctl io "$id" screenshot screen-ios.png
           cat ios.log || true
           xcrun simctl spawn "$id" launchctl list | grep spotifast
+          # Spotify's page has to load, know that nobody is signed in, and have its sign-in shown.
+          app=io.github.melih67.spotifast
+          for mode in open sheet; do
+            SIMCTL_CHILD_SPOTIFAST_PLAYER=$mode xcrun simctl launch --terminate-running-process \
+              --stdout="$PWD/$mode.log" --stderr="$PWD/$mode.log" "$id" $app
+            sleep 25
+            xcrun simctl io "$id" screenshot "screen-ios-$mode.png"
+            grep "web player" "$mode.log" || cat "$mode.log"
+            xcrun simctl spawn "$id" launchctl list | grep spotifast
+          done
+          grep -q "SignedOut on open.spotify.com" open.log
+          grep -q "on accounts.spotify.com" sheet.log
       - uses: actions/upload-artifact@v4
         if: always()
         with:

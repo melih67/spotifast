@@ -22,6 +22,8 @@ mod spectrum;
 mod store;
 mod theme;
 mod ui;
+mod update;
+mod webplayer;
 
 use std::time::Duration;
 

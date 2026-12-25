@@ -22,9 +22,13 @@ use crate::api::Api;
 use crate::engine::Session;
 use crate::model::{AudioDevice, DeviceKind, Link, Player, QueueEntry, Repeat, Status, Track};
 use crate::soloist::LinkEvent;
+use crate::webplayer;
 
 /// Queue entries to show; Spotify sends about this many
 const QUEUE: usize = 50;
+
+/// Stands for the player inside this app where a device is asked for
+pub const HERE: &str = "here";
 
 /// Whether this app controls other players instead of running its own.
 pub fn enabled() -> bool {
@@ -232,15 +236,17 @@ impl View {
             .device
             .iter()
             .filter(|(_, d)| d.can_play && !d.capabilities.hidden && d.capabilities.is_controllable)
-            .map(|(id, d)| AudioDevice {
+            .map(|(id, d)| (id, d, webplayer::is_own(id, &d.name)))
+            .map(|(id, d, own)| AudioDevice {
                 id: id.clone(),
-                name: d.name.clone(),
-                kind: match d.device_type.enum_value_or_default() {
+                name: if own { "This phone".into() } else { d.name.clone() },
+                own,
+                kind: if own { DeviceKind::Phone } else { match d.device_type.enum_value_or_default() {
                     DeviceType::COMPUTER | DeviceType::CHROMEBOOK => DeviceKind::Computer,
                     DeviceType::SMARTPHONE | DeviceType::TABLET | DeviceType::SMARTWATCH => DeviceKind::Phone,
                     DeviceType::TV | DeviceType::STB | DeviceType::GAME_CONSOLE | DeviceType::CAST_VIDEO => DeviceKind::Tv,
                     _ => DeviceKind::Speaker,
-                },
+                } },
                 active: *id == self.cluster.active_device_id,
             })
             .collect();
@@ -265,6 +271,7 @@ impl View {
         const SETTLE: Duration = Duration::from_secs(4);
         let devices = self.devices();
         let device = match &errand.device {
+            Some(id) if id == HERE => devices.iter().find(|d| d.own),
             Some(id) => devices.iter().find(|d| &d.id == id),
             None => {
                 let phones = || devices.iter().filter(|d| d.kind == DeviceKind::Phone);
@@ -288,7 +295,11 @@ impl View {
         const AGAIN: Duration = Duration::from_secs(4);
         let Some(mut errand) = self.errand.take() else { return };
         if errand.since.elapsed() > PATIENCE || errand.failed > 5 {
-            let text = "Spotify did not take over. Press play in the Spotify app once, then come back";
+            let text = match errand.device.as_deref() {
+                Some(HERE) => "Spotify's player did not start the song. Restart it in Settings",
+                Some(_) => "That device did not answer",
+                None => "Spotify did not take over. Press play in the Spotify app once, then come back",
+            };
             let _ = events.send(LinkEvent::Notice(text.into()));
             return;
         }
@@ -315,8 +326,10 @@ impl View {
             (Step::Transfer(_), Ok(())) => {}
             (Step::Play(id) | Step::Resume(id) | Step::Done(id), Ok(())) => {
                 self.chosen = Some(id.clone());
-                let name = self.cluster.device.get(id).map(|d| d.name.clone()).unwrap_or_default();
-                let _ = events.send(LinkEvent::Arrived(name));
+                // Nothing to announce when the music simply starts here.
+                if let Some(d) = self.devices().into_iter().find(|d| &d.id == id && !d.own) {
+                    let _ = events.send(LinkEvent::Arrived(d.name));
+                }
                 return;
             }
             (Step::Wait, Ok(())) => {}
@@ -342,6 +355,7 @@ impl View {
         Some(self.cluster.active_device_id.clone())
             .filter(known)
             .or_else(|| self.chosen.clone().filter(known))
+            .or_else(|| devices.iter().find(|d| d.own).map(|d| d.id.clone()))
             .or_else(|| devices.first().map(|d| d.id.clone()))
     }
 

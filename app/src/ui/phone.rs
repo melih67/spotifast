@@ -12,7 +12,7 @@ use super::widgets::{self, *};
 use super::{App, Panel, View, shell, touch};
 use crate::model::{Command, DeviceKind, Track, Visual};
 use crate::theme::mix;
-use crate::{images, os, remote};
+use crate::{images, os, remote, webplayer};
 
 /// Below this width the phone layout is used; computers never get this narrow.
 const PHONE_WIDTH: f32 = 700.0;
@@ -320,6 +320,16 @@ impl App {
     /// Start playing something. Asks first when nothing is ready to play, or when the sound would come
     /// from a device elsewhere without anyone having said so. Returns false then.
     pub(super) fn start(&mut self, play: Command) -> bool {
+        if webplayer::available() && touch() {
+            // This phone, unless the user has moved the music elsewhere.
+            if !self.sounding().is_some_and(|d| d.own || self.place_known) {
+                let ready = webplayer::state() == webplayer::State::Ready;
+                self.play_here(Some(play));
+                return ready;
+            }
+            self.send(play);
+            return true;
+        }
         let known = self.place_known || self.sounding().is_some_and(|d| d.kind == DeviceKind::Phone);
         if touch() && !remote::look_only() && !(known && self.sounding().is_some()) {
             self.wanted = Some(play);
@@ -328,6 +338,53 @@ impl App {
         }
         self.send(play);
         true
+    }
+
+    /// Play something with the player inside the app, or go on with the current song.
+    pub(super) fn play_here(&mut self, play: Option<Command>) {
+        self.wanted = play;
+        self.place_known = false;
+        self.here = true;
+        self.asked = false;
+        webplayer::open();
+        if webplayer::state() == webplayer::State::Loading {
+            self.toast("Starting the player…", false);
+        }
+        self.go_on_here();
+    }
+
+    /// Start what is wanted once the player is ready for it.
+    pub(super) fn go_on_here(&mut self) {
+        use webplayer::State;
+        let state = webplayer::state();
+        if state == State::Ready && !self.settings.web_player {
+            self.settings.web_player = true;
+            self.settings_changed();
+        }
+        if !self.here {
+            return;
+        }
+        self.here = false;
+        match state {
+            State::Ready => {
+                let play = self.wanted.take().map(Box::new);
+                self.send(Command::PlayOn { device: Some(remote::HERE.into()), play });
+            }
+            State::SignedOut if webplayer::shown() => self.here = true,
+            State::SignedOut if !self.asked && webplayer::show("") => {
+                self.asked = true;
+                self.here = true;
+            }
+            State::SignedOut => {
+                self.wanted = None;
+                self.toast("Sign in to Spotify to hear music on this phone", true);
+            }
+            State::Failed(why) => {
+                self.wanted = None;
+                self.toast(why, true);
+            }
+            State::Off | State::Loading => self.here = true,
+        }
     }
 
     /// `None` is this phone. Only Spotify's own app is given the music, so that is opened for a moment;
@@ -584,7 +641,11 @@ impl App {
         line("Sign in to Spotify", 22.0, Display, t.text).center(&p, Pos2::new(x, y));
         line(&format!("Go to {} and enter", pairing.address), 14.0, Regular, t.sub).center(&p, Pos2::new(x, y + 32.0));
         line(&pairing.code, 38.0, Display, t.accent).center(&p, Pos2::new(x, y + 74.0));
-        let label = if os::is_tv() { "Get a new code" } else { "Open in browser" };
+        let label = match (os::is_tv(), webplayer::available()) {
+            (true, _) => "Get a new code",
+            (_, true) => "Sign in",
+            _ => "Open in browser",
+        };
         let w = line(label, 13.0, Semi, t.text).width(&p) + 32.0;
         let resp = button(ui, Pos2::new(x + w * 0.5, y + 126.0), label, true, &t);
         if os::is_tv() {
@@ -593,7 +654,7 @@ impl App {
         if resp.clicked() {
             if os::is_tv() {
                 self.send(Command::Login);
-            } else {
+            } else if !webplayer::show(&pairing.link) {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(&pairing.link));
             }
         }

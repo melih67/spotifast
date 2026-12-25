@@ -34,7 +34,7 @@ use crate::model::{
 };
 use crate::soloist::Setup;
 use crate::theme::Theme;
-use crate::{images, os, remote};
+use crate::{images, os, remote, webplayer};
 
 pub const TOP_BAR: f32 = 60.0;
 const PLAYER_BAR: f32 = 88.0;
@@ -185,6 +185,12 @@ pub struct App {
     open_link: Option<String>,
     /// The user has said where the music should play
     place_known: bool,
+    /// The player inside the app is to go on with `wanted` once it is ready
+    here: bool,
+    /// Spotify's sign-in page for it has been shown
+    asked: bool,
+    warmed: bool,
+    release: Option<crate::update::Release>,
     /// When the library was asked for again
     reload: Option<Instant>,
     /// When the sleep timer ends
@@ -288,6 +294,10 @@ impl App {
             wanted: None,
             open_link: None,
             place_known: false,
+            here: false,
+            asked: false,
+            warmed: false,
+            release: crate::store::load("release"),
             reload: None,
             sleep: None,
             toasts: Vec::new(),
@@ -392,7 +402,20 @@ impl App {
             Event::Devices(d) => {
                 self.devices = d;
             }
-            Event::Pairing(p) => self.pairing_code = p,
+            Event::Pairing(p) => {
+                // The same sign-in serves the player.
+                if p.is_none() && webplayer::shown() {
+                    webplayer::close();
+                    webplayer::restart();
+                }
+                self.pairing_code = p;
+            }
+            Event::Update(r) => {
+                if r.is_newer() && self.release.as_ref() != Some(&r) {
+                    self.toast(format!("Spotifast {} is out. Get it in Settings", r.version), false);
+                }
+                self.release = Some(r);
+            }
             Event::Session(e) => self.session_error = e,
             Event::EngineError(e) => self.engine_error = Some(e),
             Event::Raise => {
@@ -521,6 +544,24 @@ impl App {
     }
 
     /// Pause, or go on with the current song.
+    /// Things that can wait until the first pages are on screen.
+    fn warm_up(&mut self) {
+        if self.warmed || self.started.elapsed() < Duration::from_secs(2) {
+            return;
+        }
+        self.warmed = true;
+        // The variable is for the simulator, where nobody is signed in: `open`, or `sheet` to show the sign-in.
+        let test = if cfg!(target_os = "ios") { std::env::var("SPOTIFAST_PLAYER").ok() } else { None };
+        if test.as_deref() == Some("sheet") {
+            webplayer::show("");
+        } else if self.settings.web_player || test.is_some() {
+            webplayer::open();
+        }
+        if !os::is_tv() && crate::store::age("release").is_none_or(|s| s > crate::update::EVERY_SECS) {
+            self.send(Command::CheckUpdate { asked: false });
+        }
+    }
+
     fn toggle(&mut self) {
         if self.is_playing() {
             self.send(Command::TogglePlay);
@@ -921,6 +962,8 @@ impl App {
         }
         self.apply_style(ctx);
         self.animate = false;
+        self.warm_up();
+        self.go_on_here();
         let area = self.fit(ctx);
         if !remote::enabled() && !os::NATIVE_BUTTONS {
             self.window_edges(ctx);
@@ -978,6 +1021,9 @@ impl App {
             if self.animate {
                 within(33);
             }
+        }
+        if self.here {
+            within(250);
         }
         if self.unsaved.is_some() || self.search.edited.is_some() || self.pending.is_some() {
             within(150);

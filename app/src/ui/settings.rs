@@ -7,6 +7,7 @@ use super::{App, phone};
 use super::text::{Weight::*, line};
 use super::widgets::*;
 use crate::model::Command;
+use crate::webplayer::{self, State};
 use crate::theme::{self, PRESETS, Theme, mix};
 
 const ACCENTS: [u32; 8] = [0x1ed760, 0x2fcbe8, 0x5b8cff, 0x8f80ff, 0xff6398, 0xff5c5c, 0xff9544, 0xf5d547];
@@ -91,8 +92,11 @@ impl App {
             let remote = crate::remote::enabled();
             if !remote {
                 self.playback(ui, &g);
+            } else if webplayer::available() {
+                self.own_player(ui, &g);
             }
             self.account(ui, &g);
+            self.updates(ui, &g);
 
             if !remote {
                 g.title(ui, "Keyboard shortcuts");
@@ -363,6 +367,52 @@ impl App {
             self.device_menu = false;
         } else if outside {
             self.device_menu = false;
+        }
+    }
+
+    fn own_player(&mut self, ui: &mut Ui, g: &Group) {
+        let t = self.theme;
+        g.title(ui, "Playback");
+        let state = webplayer::state();
+        let detail = match &state {
+            State::Off => "Starts with the first song",
+            State::Loading => "Starting…",
+            State::SignedOut => "Sign in once to hear music here",
+            State::Ready if webplayer::playing() => "Playing",
+            State::Ready => "Ready",
+            State::Failed(why) => why,
+        };
+        let at = g.row(ui, "Music on this phone", detail, 130.0, (true, true));
+        let out = state == State::SignedOut;
+        if button(ui, at, if out { "Sign in" } else { "Restart" }, out, &t).clicked() {
+            if out {
+                webplayer::show("");
+            } else {
+                webplayer::restart();
+            }
+        }
+    }
+
+    fn updates(&mut self, ui: &mut Ui, g: &Group) {
+        let t = self.theme;
+        g.title(ui, "Updates");
+        let new = self.release.clone().filter(|r| r.is_newer());
+        let detail = match &new {
+            Some(r) => format!("Version {} is out", r.version),
+            None => format!("You have version {}", env!("CARGO_PKG_VERSION")),
+        };
+        let at = g.row(ui, "Spotifast", &detail, 130.0, (true, true));
+        match new {
+            Some(release) => {
+                if button(ui, at, "Update", true, &t).clicked() && !crate::update::install(&release, ui.ctx()) {
+                    self.show_dialog(super::sheets::Dialog::Updates);
+                }
+            }
+            None => {
+                if button(ui, at, "Check now", false, &t).clicked() {
+                    self.send(Command::CheckUpdate { asked: true });
+                }
+            }
         }
     }
 
