@@ -410,7 +410,7 @@ pub fn spinner(p: &Painter, center: Pos2, radius: f32, color: Color32) {
         })
         .collect();
     p.add(Shape::line(points, Stroke::new((radius * 0.18).max(1.6), color)));
-    p.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+    p.ctx().request_repaint();
 }
 
 /// Centred icon, headline and explanation for empty and error states.

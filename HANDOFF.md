@@ -86,6 +86,10 @@ an inactive device are refused with 403 except `play`, so resuming starts the la
 **Signing in on phones and TVs** uses Spotify's device code flow. A browser redirect would need the app
 to stay alive in the background.
 
+**Smoothness:** iOS keeps apps at 60 Hz unless a display link asks for more, so `os::moving` runs one
+while something moves. After each movement the app logs the frame rate it reached. On an iPhone, read
+it with `idevicesyslog | grep "frames per second"`; on a computer, start with `RUST_LOG=spotifast=debug`.
+
 **Patched crates** in `patches/`: `egui-winit` passes on Android's back button and TV media keys,
 `sysinfo` compiles for iOS, `librespot-core` presents phones and TVs as a desktop (see `OS` in its
 `config.rs`; without it their sign-in is refused). Drop them when upstream does the same.

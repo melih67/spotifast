@@ -2,6 +2,7 @@
 //! submodules as further `impl App` blocks.
 
 mod nowplaying;
+mod pace;
 mod pages;
 mod phone;
 mod settings;
@@ -173,6 +174,7 @@ pub struct App {
     /// First-time setup of Soloist, and when it was last checked
     setup: Option<(Setup, Instant)>,
     started: Instant,
+    pace: pace::Pace,
     /// Set by views that need a steady frame rate this frame
     animate: bool,
 }
@@ -248,6 +250,7 @@ impl App {
             phone: false,
             words: false,
             started: Instant::now(),
+            pace: Default::default(),
             animate: false,
         }
     }
@@ -871,8 +874,16 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frame(ctx);
+        let moving = ctx.has_requested_repaint() || ctx.input(|i| i.any_touches());
+        #[cfg(target_os = "ios")]
+        if moving {
+            os::moving();
+        }
+        if let Some(report) = self.pace.frame(self.started.elapsed(), moving, frame.info().cpu_usage.unwrap_or(0.0)) {
+            log::log!(if os::MOBILE { log::Level::Info } else { log::Level::Debug }, "{report}");
+        }
         let v = ctx.input(|i| i.viewport().clone());
         if v.maximized != Some(true) && v.minimized != Some(true) {
             if let Some(r) = v.inner_rect {

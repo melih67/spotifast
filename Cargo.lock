@@ -4574,6 +4574,8 @@ dependencies = [
  "mpris-server",
  "ndk-sys 0.6.0+11769913",
  "objc2 0.5.3",
+ "objc2-foundation 0.2.2",
+ "objc2-quartz-core",
  "objc2-ui-kit",
  "protobuf",
  "qrcode",
