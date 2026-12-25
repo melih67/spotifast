@@ -34,7 +34,7 @@ Everything is on the [latest release](../../releases/latest).
 | System | File |
 |---|---|
 | Windows 10 or 11, 64-bit | `spotifast-windows-x64.zip` |
-| macOS 11 or newer, Apple silicon | `spotifast-macos-arm64.dmg` |
+| macOS 11 or newer, Apple silicon | [Version 0.4.0](../../releases/tag/v0.4.0), no updates for now |
 | Ubuntu 22.04, Debian 12 or newer | `spotifast-linux-x86_64.deb`, `spotifast-linux-arm64.deb` |
 | Other Linux distributions | `spotifast-linux-x86_64.tar.gz`, `spotifast-linux-arm64.tar.gz` |
 | Android 7 or newer, Android TV | `spotifast-android.apk` |
