@@ -27,9 +27,12 @@ pub fn pad() -> f32 {
 }
 
 /// Space covered by the camera and the system's bars: left, top, right, bottom. On a computer
-/// `SPOTIFAST_SCREEN=notch` or `island` pretends to be such a phone, for trying the layout.
+/// `SPOTIFAST_SCREEN=notch` or `island` pretends to be such a phone, for trying the layout, and
+/// `computer` has the remote control used with a mouse.
 pub fn insets(ctx: &egui::Context) -> [f32; 4] {
     match pretend() {
+        Some("none") => [0.0, 20.0, 0.0, 0.0],
+        Some("computer") => [0.0; 4],
         Some(_) => [0.0, 47.0, 0.0, 34.0],
         None => os::insets(ctx),
     }
@@ -52,6 +55,7 @@ pub fn cutout(ctx: &egui::Context) -> Cutout {
     const ISLAND: Cutout = Cutout::Island { width: 126.0, height: 37.0, top: 11.0 };
     match pretend() {
         Some("island") => return ISLAND,
+        Some("none" | "computer") => return Cutout::None,
         Some(_) => return Cutout::Notch { width: 162.0, height: 34.0 },
         None => {}
     }
@@ -103,6 +107,9 @@ pub(super) struct Swipe {
 
 /// Whether the app is used with fingers, which cannot hover and scroll by dragging.
 pub fn touch() -> bool {
+    if pretend() == Some("computer") {
+        return false;
+    }
     remote::enabled() && !os::is_tv()
 }
 

@@ -17,12 +17,17 @@ control for the music playing on your other devices.
 - **Lossless playback** with a quality indicator, output device choice, exclusive output and
   volume normalization
 - **Play from anywhere**: start a playlist, album or search result at any song and the rest follows
-- **Search** for songs, artists, albums and playlists as you type
+- **Search** for songs, artists, albums, playlists and people as you type, and genres to browse
+- **Your Spotify home**, new releases, and your top artists and songs
+- **Friends**: what the people you follow are listening to, if they share it
+- **Artist pages** with play counts, concerts, similar artists and a biography
+- **Playlists**: create them, add and remove songs, save albums, follow artists
 - **Queue**, song radio, shuffle, repeat, and saving songs to Liked Songs
 - **Now Playing** with time-synced lyrics (click a line to jump to it) and three visuals that react
   to the music: Halo, Spectrum and Aurora, coloured from the album art
 - **Eight themes**, any accent colour, or an accent that follows the album art
-- **Phones** get their own layout, a device picker, and sign-in with a code
+- **Phones** get their own layout with gestures, a player in the notch or Dynamic Island, and sign-in
+  with a code
 - **TVs** have an interface made for the sofa: rows of big covers, a full-screen player with lyrics and
   visuals, all steered with the arrows and OK on the remote
 - **Desktop integration**: media keys and system media controls, a single instance, and command-line control
@@ -63,10 +68,10 @@ library.
   **Settings → General → VPN & Device Management** and turn on **Privacy & Security → Developer Mode**.
   With a free account this has to be repeated every 7 days.
 
-Sign in by scanning the code or opening the link, then pick a song. **The sound comes from another
-device**: Spotifast on a computer, or any Spotify app or speaker of your account. Open one of them
-first, then choose it with the device button in Now Playing. Spotify offers no player that other apps
-could use on phones and TVs.
+Sign in by scanning the code or opening the link, then pick a song. **Spotifast steers a player, it is
+none itself**: Spotify offers none that other apps could use on phones and TVs. On a phone with the
+Spotify app, choose **This phone**: Spotify opens for a moment, takes over the song and goes on in the
+background. Otherwise choose Spotifast on a computer, or any Spotify app or speaker of your account.
 
 ### From source
 

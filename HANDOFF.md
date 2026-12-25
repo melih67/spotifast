@@ -33,7 +33,8 @@ never blocks and holds no async code.
 | `model.rs` | Shared types: settings, tracks, pages, `Command`, `Event` |
 | `engine.rs` | Handles commands, owns the player state, loads and caches pages |
 | `soloist.rs` | Runs the Soloist daemon and talks to its WebSocket API |
-| `remote.rs` | Stands in for `soloist.rs` on phones and TVs: follows and steers other devices over Spotify Connect |
+| `remote.rs` | Stands in for `soloist.rs` on phones and TVs: follows and steers other devices over Spotify Connect. Its `Errand` hands a song to the Spotify app on the same phone once that appears |
+| `feed.rs` | What only Spotify's web player API (`gql`) offers: home, genres, people, statistics, credits, artist details, and writing to playlists and the library |
 | `analysis.rs` | Drives the visuals from Spotify's analysis of a song where the sound cannot be captured |
 | `api.rs` | Library, search, lyrics and Connect commands through librespot's SpClient |
 | `auth.rs` | Sign-in through the browser or with a code, and token refresh |
@@ -42,7 +43,7 @@ never blocks and holds no async code.
 | `store.rs` | Atomic writes and the JSON cache |
 | `linux/`, `windows/`, `macos/`, `mobile/` | Everything system-specific behind one interface, included as `os`: process control, media keys, single instance, audio capture, emoji |
 | `theme.rs` | Colour tokens and presets |
-| `ui/` | `mod` (state, input, layout), `shell` (sidebar, bars, menus), `pages` (home, search), `tracks` (lists), `nowplaying`, `phone` (layout for narrow screens, sign-in code), `tv` (layout for televisions and steering it with a remote), `visuals`, `settings`, and the `text` and `widgets` they share |
+| `ui/` | `mod` (state, input, layout), `shell` (sidebar, bars, menus), `pages` (home, search), `tracks` (lists), `nowplaying`, `phone` (layout for narrow screens, sign-in code), `touch` (fingers: gliding lists, sheets, who gets a drag), `sheets` (menus and dialogs), `island` (the song around the camera), `feeds` (home shelves, genres, friends, statistics, profiles), `tv` (layout for televisions and steering it with a remote), `visuals`, `settings`, and the `text` and `widgets` they share |
 
 `probe/` is a diagnostic that reports which Spotify endpoints work for the signed-in account. Run it
 first when library features break: `cargo run --release -p probe`.
@@ -153,8 +154,9 @@ DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1 target/release/spotifast
 ```
 
 Add `SPOTIFAST_REMOTE=1` for the phone version (make the window narrower than 700 points) and
-`SPOTIFAST_TV=1` as well for the TV version. With `SPOTIFAST_REMOTE=look` nothing you press reaches the
-player, which matters when someone is listening on that account.
+`SPOTIFAST_TV=1` as well for the TV version. `SPOTIFAST_SCREEN` set to `notch`, `island`, `none` or
+`computer` pretends to be such a screen. With `SPOTIFAST_REMOTE=look` nothing you press reaches the
+player or changes the account, which matters when someone is listening on it.
 
 There is no window manager there, so give the window focus with `xdotool windowfocus` before sending
 keys. `spotifast open settings` (or `liked`, `queue`, `lyrics`, `nowplaying`, any Spotify link)

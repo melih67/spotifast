@@ -1,9 +1,24 @@
-Phones and TVs can sign in now.
+A much better Spotifast on phones, and more of Spotify everywhere.
 
-- **iPhone:** signing in no longer fails with "Permission denied", and the app now asks for the full 120 Hz of the screen
-- **Android and Android TV:** the library loads after signing in
+**On phones**
 
-If you have 0.4.0 on a phone or TV, install this version over it.
+- **Sound on the phone itself:** choose **This phone** when you start a song. Spotify opens for a moment, takes over the song and goes on in the background while you use Spotifast. This needs the Spotify app
+- The app asks where to play instead of quietly starting music on your computer, and always shows which device is playing
+- The notch or Dynamic Island shows the song while Spotifast is open. Touch it for the controls
+- Lists glide on when you flick them, and bounce at their ends. Pull down to refresh
+- Drag Now Playing down to close it, push the cover aside to skip, and swipe in from the left edge to go back (iPhone)
+- Push a song right to queue it, left to like it
+- Tapping **Search** again opens the keyboard
+- Menus, devices and playlists open as sheets from below
+
+**Everywhere**
+
+- Your personal Spotify home, new releases, and every genre to browse
+- Friends: what the people you follow are listening to, if they share it, plus profiles and searching for people
+- Your top artists and songs of the last 4 weeks, 6 months and of all time
+- Artist pages with monthly listeners, play counts, concerts, similar artists and a biography
+- Add songs to playlists, create playlists, save albums and follow artists
+- Song credits, and a sleep timer on computers
 
 | System | File | How to install |
 |---|---|---|
@@ -18,8 +33,8 @@ There is no new Mac version for now; [0.4.0](https://github.com/melih67/spotifas
 **You need Spotify Premium.**
 
 - **On computers** Spotifast plays the music itself, through Soloist, Spotify's own player. The app guides you through adding it.
-- **On phones and TVs** Spotifast is a remote control: your library, search, lyrics and visuals, with the sound coming from Spotifast on a computer or from any Spotify app or speaker of your account. Spotify offers no player that other apps could use there, so open Spotify on the device that should play first. TVs have an interface of their own, made for the arrows and OK on the remote.
+- **On phones and TVs** Spotifast is a remote control: the sound comes from a Spotify app on the same phone, from Spotifast on a computer, or from any other Spotify app or speaker of your account. Spotify offers no player that other apps could use there. TVs have an interface of their own, made for the arrows and OK on the remote.
 
-None of the files are signed by Microsoft or Apple, hence the warnings. The phone and TV versions are new and have hardly been used on real devices yet. Please report what does not work.
+None of the files are signed by Microsoft or Apple, hence the warnings. The phone and TV versions are new and have hardly been used on real devices yet; the handover to the Spotify app and changes to playlists are the newest parts. Please report what does not work.
 
 Not affiliated with or endorsed by Spotify.

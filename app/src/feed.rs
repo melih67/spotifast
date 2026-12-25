@@ -80,9 +80,11 @@ fn genres(sections: &Value) -> Vec<Genre> {
         .flat_map(|s| list(&s["sectionItems"]["items"]))
         .filter_map(|i| {
             let card = &i["content"]["data"]["data"]["cardRepresentation"];
+            // Only music can be played here.
+            let spoken = |name: &str| ["Podcast", "Audiobook"].iter().any(|s| name.contains(s));
             Some(Genre {
                 uri: i["uri"].as_str().filter(|u| u.starts_with("spotify:page:"))?.into(),
-                name: card["title"]["transformedLabel"].as_str()?.into(),
+                name: card["title"]["transformedLabel"].as_str().filter(|n| !spoken(n))?.into(),
                 color: card["backgroundColor"]["hex"].as_str().and_then(color).unwrap_or([90, 90, 90]),
                 cover: gql_image(&card["artwork"]["sources"]),
             })
@@ -585,10 +587,14 @@ mod tests {
     }
 
     /// Asks Spotify for real, with the account of this computer, and only reads:
-    /// `cargo test --release live -- --ignored --nocapture`
+    /// `SPOTIFAST_LIVE=1 cargo test --release live -- --ignored --nocapture`
     #[tokio::test]
     #[ignore]
     async fn live() {
+        // Reads from the signed-in account, which only exists on a developer's computer.
+        if std::env::var_os("SPOTIFAST_LIVE").is_none() {
+            return;
+        }
         let api = Api::connect().await.unwrap();
         for key in ["home", "browse", "new", "friends", "top:0", "top:1", "top:2"] {
             report(key, api.feed(key).await);

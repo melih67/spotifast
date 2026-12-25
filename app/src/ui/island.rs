@@ -101,6 +101,11 @@ impl App {
         }
         let r = Rect::from_min_max(small.min.lerp(big.min, k), small.max.lerp(big.max, k));
         let round = egui_lerp(radius, 30.0, k);
+        // Whoever touches something else is done with it.
+        if !note && ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p))) {
+            self.island.until = None;
+            ctx.request_repaint();
+        }
         Area::new(Id::new("island")).order(Order::Foreground).fixed_pos(r.min).constrain(false).show(ctx, |ui| {
             let (_, resp) = ui.allocate_exact_size(r.size(), Sense::click());
             let p = ui.painter().with_clip_rect(screen);
