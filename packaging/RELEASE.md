@@ -1,6 +1,6 @@
 Phones and TVs can sign in now.
 
-- **iPhone:** signing in no longer fails with "Permission denied", and movement can use the full 120 Hz of the screen
+- **iPhone:** signing in no longer fails with "Permission denied", and the app now asks for the full 120 Hz of the screen
 - **Android and Android TV:** the library loads after signing in
 
 If you have 0.4.0 on a phone or TV, install this version over it.
