@@ -40,6 +40,10 @@ impl std::io::Write for SystemLog {
         unsafe extern "C" {
             fn NSLog(format: *const NSString, ...);
         }
+        // The simulator's output is read directly and does not understand the format below.
+        if std::env::var_os("SIMULATOR_MODEL_IDENTIFIER").is_some() {
+            return std::io::stderr().write(bytes);
+        }
         let text = NSString::from_str(String::from_utf8_lossy(bytes).trim_end());
         // SAFETY: the format takes the one object it is given.
         unsafe { NSLog(&*NSString::from_str("%{public}@"), &*text) };
