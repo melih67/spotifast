@@ -2,11 +2,11 @@
 <h1 align="center">Spotifast</h1>
 <p align="center">A fast, native Spotify client for Windows, macOS, Linux, Android, Android TV and iPhone, written in Rust.</p>
 
-No Electron and no web view. Spotifast draws its own interface with
+No Electron. Spotifast draws its own interface with
 [egui](https://github.com/emilk/egui) and idles at 0% CPU. On computers it plays lossless audio
 through Spotify's official headless player,
-[Soloist](https://developer.spotify.com/documentation/soloist). On phones and TVs it is a remote
-control for the music playing on your other devices.
+[Soloist](https://developer.spotify.com/documentation/soloist). On iPhones it plays
+through Spotify's web player, kept out of sight. On Android and TVs it steers your other devices.
 
 **Needs Spotify Premium.** Not affiliated with or endorsed by Spotify.
 
@@ -68,10 +68,29 @@ library.
   **Settings → General → VPN & Device Management** and turn on **Privacy & Security → Developer Mode**.
   With a free account this has to be repeated every 7 days.
 
-Sign in by scanning the code or opening the link, then pick a song. **Spotifast steers a player, it is
-none itself**: Spotify offers none that other apps could use on phones and TVs. On a phone with the
-Spotify app, choose **This phone**: Spotify opens for a moment, takes over the song and goes on in the
-background. Otherwise choose Spotifast on a computer, or any Spotify app or speaker of your account.
+Sign in, then pick a song. Where the sound comes from:
+
+- **iPhone and iPad:** from Spotifast itself. It runs Spotify's own web player out of sight, so the Spotify
+  app is not needed. The first song asks you to sign in to Spotify once more, on Spotify's page.
+- **Android phones:** from the Spotify app. Choose **This phone**: Spotify opens for a moment, takes over the
+  song and goes on in the background.
+- **TVs:** from another device, such as Spotifast on a computer or any Spotify app or speaker.
+
+### Updating on an iPhone
+
+iOS lets no app replace itself. [SideStore](https://sidestore.io), a free app store for apps like this one,
+can: it signs each version with your own Apple account, on the iPhone. Set it up once:
+
+1. On the iPhone, get **LocalDevVPN** from the App Store and connect it. It only talks to the iPhone itself.
+2. Connect the iPhone to a computer, open [iloader](https://iloader.app), sign in and choose
+   **Install SideStore (Stable)**.
+3. Under **Settings → General → VPN & Device Management** trust your account. Turn on **Privacy & Security →
+   Developer Mode** if it is off.
+4. Open SideStore and sign in with the same Apple account. Under **My Apps**, tap **7 DAYS** next to SideStore.
+
+From then on, **Settings → Update** in Spotifast opens SideStore, which installs the new version. LocalDevVPN
+has to be connected and the iPhone on Wi-Fi. SideStore also renews both apps before their 7 days are over. A
+version installed another way may stay as a second icon; delete the old one.
 
 ### From source
 

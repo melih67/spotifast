@@ -464,8 +464,8 @@ impl App {
     fn updates_card(&mut self, ui: &mut Ui) -> Option<Act> {
         const STEPS: &str = "iOS lets no app replace itself. SideStore, a free app store for apps like this one, can: \
             it signs each version with your own Apple account, right on the iPhone.\n\n\
-            1.  Connect the iPhone to a computer once and install SideStore with iloader.\n\
-            2.  Get LocalDevVPN from the App Store and switch it on when SideStore asks.\n\
+            1.  Get LocalDevVPN from the App Store and connect it.\n\
+            2.  Connect the iPhone to a computer once and install SideStore with iloader.\n\
             3.  Come back and tap Update again.\n\n\
             SideStore also renews the app, so it does not stop after 7 days.";
         let t = self.theme;

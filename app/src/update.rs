@@ -71,6 +71,10 @@ pub fn install(release: &Release, ctx: &eframe::egui::Context) -> bool {
     }
     #[cfg(not(target_os = "ios"))]
     {
+        // Trying the iPhone's interface on a computer.
+        if crate::webplayer::available() {
+            return false;
+        }
         ctx.open_url(eframe::egui::OpenUrl::new_tab(&release.link));
         true
     }

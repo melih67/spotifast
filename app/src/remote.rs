@@ -290,11 +290,12 @@ impl View {
     }
 
     async fn run_errand(&mut self, api: &Api, events: &mpsc::UnboundedSender<LinkEvent>) {
-        const PATIENCE: Duration = Duration::from_secs(120);
+        // Another app has to be opened by the user first; the player in this one is there already.
+        let patience = Duration::from_secs(if self.errand.as_ref().is_some_and(|e| e.device.is_some()) { 25 } else { 120 });
         /// Before asking for the same thing again
         const AGAIN: Duration = Duration::from_secs(4);
         let Some(mut errand) = self.errand.take() else { return };
-        if errand.since.elapsed() > PATIENCE || errand.failed > 5 {
+        if errand.since.elapsed() > patience || errand.failed > 5 {
             let text = match errand.device.as_deref() {
                 Some(HERE) => "Spotify's player did not start the song. Restart it in Settings",
                 Some(_) => "That device did not answer",
