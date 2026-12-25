@@ -54,12 +54,10 @@ declare_class!(
             super::wake();
         }
 
-        #[method(webView:decidePolicyForNavigationAction:preferences:decisionHandler:)]
-        fn decide(&self, _web: &NSObject, action: &NSObject, wishes: &NSObject, answer: &block2::Block<dyn Fn(isize, *mut NSObject)>) {
+        #[method(webView:decidePolicyForNavigationAction:decisionHandler:)]
+        fn decide(&self, _web: &NSObject, action: &NSObject, answer: &block2::Block<dyn Fn(isize)>) {
             const CANCEL: isize = 0;
             const ALLOW: isize = 1;
-            const MOBILE: isize = 1;
-            const DESKTOP: isize = 2;
             // SAFETY: getters of WKNavigationAction, NSURLRequest and NSURL.
             let (scheme, host, main) = unsafe {
                 let request: Object = msg_send_id![action, request];
@@ -75,8 +73,6 @@ declare_class!(
             let mut policy = ALLOW;
             if main {
                 let player = host == "open.spotify.com";
-                // Only the version for computers and tablets of Spotify's page has the player in it.
-                let _: () = unsafe { msg_send![wishes, setPreferredContentMode: if player { DESKTOP } else { MOBILE }] };
                 // iOS would hand the way back from signing in to the Spotify app, if there is one.
                 let ours = LOADED.get().is_some_and(|t| t.elapsed() < Duration::from_secs(10));
                 if player && !ours {
@@ -87,7 +83,7 @@ declare_class!(
                     policy = CANCEL;
                 }
             }
-            answer.call((policy, wishes as *const NSObject as *mut NSObject));
+            answer.call((policy,));
         }
 
         // Pages that want a window of their own, like signing in with Google or Apple, get this one.
@@ -185,11 +181,6 @@ fn create() -> bool {
         let _: () = msg_send![&config, setAllowsInlineMediaPlayback: true];
         // Songs are started from the app's own buttons, not by touching the page.
         let _: () = msg_send![&config, setMediaTypesRequiringUserActionForPlayback: 0usize];
-        // What Safari adds; without it pages cannot tell which browser engine this is.
-        let device: Object = msg_send_id![class!(UIDevice), currentDevice];
-        let ios: Retained<NSString> = msg_send_id![&device, systemVersion];
-        let name = NSString::from_str(&format!("Version/{ios} Safari/605.1.15"));
-        let _: () = msg_send![&config, setApplicationNameForUserAgent: &*name];
         let controller: Object = msg_send_id![&config, userContentController];
         let script: Object = msg_send_id![
             msg_send_id![class!(WKUserScript), alloc],
@@ -206,6 +197,14 @@ fn create() -> bool {
         ];
         let _: () = msg_send![&web, setNavigationDelegate: &**watcher];
         let _: () = msg_send![&web, setUIDelegate: &**watcher];
+        // What Safari says after "Request Desktop Website". Spotify's page for phones has no player in it, and
+        // the web view's own setting for this (preferredContentMode) does not reach Spotify's server.
+        let device: Object = msg_send_id![class!(UIDevice), currentDevice];
+        let ios: Retained<NSString> = msg_send_id![&device, systemVersion];
+        let name = format!(
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/{ios} Safari/605.1.15"
+        );
+        let _: () = msg_send![&web, setCustomUserAgent: &*NSString::from_str(&name)];
         web
     });
     PAGE.with_borrow_mut(|p| p.web = Some(web));

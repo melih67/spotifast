@@ -158,7 +158,8 @@ jobs:
           for mode in open sheet; do
             SIMCTL_CHILD_SPOTIFAST_PLAYER=$mode xcrun simctl launch --terminate-running-process \
               --stdout="$PWD/$mode.log" --stderr="$PWD/$mode.log" "$id" $app
-            sleep 25
+            for i in $(seq 30); do grep -qE "SignedOut" "$mode.log" && break; sleep 3; done
+            sleep 3
             xcrun simctl io "$id" screenshot "screen-ios-$mode.png"
             grep "web player" "$mode.log" || cat "$mode.log"
             xcrun simctl spawn "$id" launchctl list | grep spotifast

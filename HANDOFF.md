@@ -58,8 +58,8 @@ first when library features break: `cargo run --release -p probe`.
 **The iPhone plays through Spotify's web player.** `webplayer.rs` and `mobile/web.rs` load open.spotify.com,
 unchanged, in a web view behind the app. It decodes with FairPlay as in Safari, registers as a Connect device
 ("Web Player (Safari)") and is steered by `remote.rs` like any other; `REPORTER` only reads its device id and
-whether someone is signed in. Things that matter: the page for phones has no player, so the web view asks for
-the desktop version; a web view outside the window stands still; `UIBackgroundModes: audio` keeps it going when
+whether someone is signed in. Things that matter: the page for phones has no player, so the web view
+presents itself like Safari after "Request Desktop Website"; a web view outside the window stands still; `UIBackgroundModes: audio` keeps it going when
 locked. Spotify's Web Playback SDK would be lighter, but answers 429 to the client id used here; it would need
 a client id per user. In the simulator, `SPOTIFAST_PLAYER=open|sheet` starts it; on a computer,
 `SPOTIFAST_PLAYER=out|ready|failed` pretends. Android would need Java code for the same.
